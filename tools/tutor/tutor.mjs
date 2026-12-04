@@ -6,12 +6,17 @@
 //   server ──diagnostics──▶ tutor ──▶ one automatic repair turn for lines that failed
 //
 //   node tools/tutor/tutor.mjs [--server http://127.0.0.1:8080] [--model claude-opus-5-5]
-//                              [--effort low|medium|high|xhigh|max]
+//                              [--effort low|medium|high|xhigh|max] [--via api|claude]
 //
-// Credentials come from the environment (ANTHROPIC_API_KEY, or an `ant auth login`
-// profile). Type a question at the prompt, or use the viewer's Ask box.
+// Two ways to reach Claude:
+//   --via api     the Messages API; credentials from ANTHROPIC_API_KEY or an `ant auth login` profile
+//   --via claude  your local Claude Code (`claude -p`, logged in with your Claude plan; no API key)
+// The default is api when ANTHROPIC_API_KEY is set, else claude.
+// Type a question at the prompt, or use the viewer's Ask box.
 import Anthropic from '@anthropic-ai/sdk';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +27,10 @@ const opt = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[
 const SERVER = opt('--server', 'http://127.0.0.1:8080').replace(/\/$/, '');
 const MODEL = opt('--model', 'claude-opus-5-5');
 const EFFORT = opt('--effort', 'medium');
+const VIA = opt('--via', process.env.ANTHROPIC_API_KEY ? 'api' : 'claude');
+const CLAUDE_BIN = opt('--claude-bin', process.env.VCL_CLAUDE_BIN || 'claude');
 const INTERACTIVE = process.stdin.isTTY && !argv.includes('--no-repl');
+if (VIA !== 'api' && VIA !== 'claude') { console.error(`--via must be api or claude, not ${VIA}`); process.exit(2); }
 const WS = SERVER.replace(/^http/, 'ws') + '/ws';
 
 const PERSONA = `You are a patient, friendly teacher. The learner sees you as a small robot standing beside a board in a shared 3D space (often in VR). Everything you write outside \`\`\`vcl fences is spoken aloud and shown as subtitles; everything inside fences is drawn on the board as it arrives.
@@ -41,8 +49,8 @@ const PRIMER = readFileSync(path.join(here, '../../docs/PRIMER.md'), 'utf8');
 const DESIGN = readFileSync(path.join(here, '../../docs/LESSON-DESIGN.md'), 'utf8');
 const SYSTEM = `${PERSONA}\n\n${PRIMER}\n\n${DESIGN}`;
 
-const client = new Anthropic();
-const messages = []; // append-only conversation history (Anthropic.Beta.BetaMessageParam[])
+const client = VIA === 'api' ? new Anthropic() : null;
+const messages = []; // append-only conversation history (Anthropic.Beta.BetaMessageParam[]); api only
 
 const log = (...a) => console.error('[tutor]', ...a);
 
@@ -195,7 +203,7 @@ function echoable(content) {
   return content.filter((b, i) => i > last || b.type === 'text');
 }
 
-async function turn(userContent) {
+async function apiTurn(userContent) {
   messages.push({ role: 'user', content: userContent });
   turnErrors = [];
   await post('/status', 'thinking');
@@ -245,10 +253,92 @@ async function turn(userContent) {
   return turnErrors;
 }
 
+// ───────────── via Claude Code ─────────────
+// One long-lived `claude -p` process holds the conversation: each turn is a user
+// message on its stdin (stream-json), its reply streams back as text deltas, and a
+// `result` event ends the turn. No tools, no settings, hooks, MCP servers or skills:
+// it only teaches. It runs in an empty directory so no CLAUDE.md is picked up.
+
+let cc = null; // { proc, onEvent }
+const ccDir = VIA === 'claude' ? mkdtempSync(path.join(os.tmpdir(), 'vcl-tutor-')) : null;
+if (ccDir) {
+  writeFileSync(path.join(ccDir, 'system.md'), SYSTEM);
+  process.on('exit', () => { cc?.proc.kill(); rmSync(ccDir, { recursive: true, force: true }); });
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
+}
+
+function claudeProcess() {
+  if (cc) return cc;
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--include-partial-messages', '--verbose', '--tools', '', '--setting-sources', '',
+    '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
+    '--model', MODEL, '--effort', EFFORT, '--system-prompt-file', path.join(ccDir, 'system.md')];
+  const proc = spawn(CLAUDE_BIN, args, { cwd: ccDir, stdio: ['pipe', 'pipe', 'pipe'] });
+  const me = { proc, onEvent: () => {}, stderr: '' };
+  let buf = '';
+  proc.stdout.on('data', (d) => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+      if (!line.trim()) continue;
+      let ev; try { ev = JSON.parse(line); } catch { continue; }
+      me.onEvent(ev);
+    }
+  });
+  proc.stderr.on('data', (d) => { me.stderr = (me.stderr + d).slice(-2000); });
+  proc.on('error', (e) => { log(`couldn't start ${CLAUDE_BIN}: ${e.message}`); });
+  proc.on('close', (code) => {
+    if (cc === me) cc = null;
+    log(`claude exited (${code})${me.stderr.trim() ? `: ${me.stderr.trim()}` : ''}; the next question starts a fresh conversation`);
+    me.onEvent({ type: 'closed' });
+  });
+  log(`started Claude Code (${CLAUDE_BIN}); the conversation lasts until the tutor stops`);
+  return (cc = me);
+}
+
+async function claudeTurn(userContent) {
+  turnErrors = [];
+  await post('/status', 'thinking');
+  const content = typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
+  const p = claudeProcess();
+  const done = new Promise((resolve) => {
+    p.onEvent = (ev) => {
+      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
+        emit(ev.event.delta.text);
+        if (INTERACTIVE) process.stdout.write(ev.event.delta.text);
+      } else if (ev.type === 'result') {
+        resolve(ev);
+      } else if (ev.type === 'closed') {
+        resolve(null);
+      }
+    };
+  });
+  p.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+  const res = await done;
+  p.onEvent = () => {};
+  endText();
+  if (!res || res.is_error) {
+    log(`turn failed: ${res ? (res.result ?? res.subtype) : 'claude exited'}`);
+    emit("Sorry, I lost my train of thought. Could you ask that again?\n");
+  } else {
+    const u = res.usage ?? {};
+    log(`claude code: ${u.input_tokens ?? 0} in (+${u.cache_read_input_tokens ?? 0} cached), ${u.output_tokens ?? 0} out, ${((res.duration_ms ?? 0) / 1000).toFixed(1)} s`);
+    if (res.stop_reason === 'refusal') log('declined');
+    if (res.stop_reason === 'max_tokens') log('reply hit max_tokens and was cut off');
+  }
+  await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
+  await post('/status', 'idle');
+  return turnErrors;
+}
+
+const turn = VIA === 'api' ? apiTurn : claudeTurn;
+
 // ───────────── terminal ─────────────
 
 let rl = null;
-log(`model ${MODEL} (effort ${EFFORT}), server ${SERVER}`);
+log(`model ${MODEL} (effort ${EFFORT}) via ${VIA === 'api' ? 'the API' : 'Claude Code'}, server ${SERVER}`);
+if (VIA === 'claude') claudeProcess(); // start now: the first reply comes sooner
 if (INTERACTIVE) {
   rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: '\nask> ' });
   rl.prompt();

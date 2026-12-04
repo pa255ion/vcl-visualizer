@@ -126,20 +126,29 @@ streams straight into the scene: prose becomes speech and subtitles, and
 ```sh
 nix develop
 (cd tools/tutor && npm install)        # official Anthropic SDK
-ant auth login                         # or: export ANTHROPIC_API_KEY=…
 zig-out/bin/vcl serve &                # if it isn't already running
 node tools/tutor/tutor.mjs             # --effort low for snappier replies; --model …
 ```
 
-* **Model:** Claude Opus 5.5 at `medium` effort. It runs with server-side refusal
-  fallbacks (`fallbacks: "default"`), so if a safety classifier declines a turn
-  it's retried on Anthropic's recommended model instead of going silent.
+* **Two ways in** (`--via`):
+  * `--via claude`, the default without `ANTHROPIC_API_KEY`: your local Claude
+    Code (`claude -p`), logged in with your Claude plan, so no API key; usage
+    counts against the plan's limits. One `claude` process holds the whole
+    conversation. It runs with no tools, settings, hooks, MCP servers or skills,
+    from an empty directory, with the teaching prompt as its whole system prompt.
+    For your own use only: a tool you give to others should use the API.
+  * `--via api`, the default when `ANTHROPIC_API_KEY` is set (or after
+    `ant auth login`): the Messages API, billed per token.
+* **Model:** Claude Opus 5.5 at `medium` effort. Through the API it runs with
+  server-side refusal fallbacks (`fallbacks: "default"`), so if a safety
+  classifier declines a turn it's retried on Anthropic's recommended model
+  instead of going silent.
 * **Self-repair:** lines that fail to parse are sent back to Claude once, with
   the error, and it redraws just those.
 * **Context:** each question carries the names currently on the board, so the
   teacher can build on what's there (including what you drew yourself).
 * **Test:** `cd tools/tutor && npm test` runs the whole loop against a mock
-  API: no credentials, no cost.
+  API and a fake `claude`: no credentials, no cost.
 
 ## The teacher's voice
 

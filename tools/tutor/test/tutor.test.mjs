@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,4 +109,50 @@ test('ask → streamed lesson → failed line repaired', { skip: !existsSync(vcl
   assert.ok(await until(() => seen.some((m) => m.op === 'status' && m.text === 'idle')));
   assert.ok(await until(async () => (await names()).includes('k')), 'unclosed block was closed by the tutor');
   assert.deepEqual((await names()).filter((n) => !n.startsWith('_')), ['A', 'B', 'ab', 'k']);
+});
+
+test('via Claude Code: ask → streamed lesson → repair, one conversation', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+
+  const logFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'fake-claude-')), 'log.jsonl');
+  const replies = [
+    'A right triangle has one square corner.\n```vcl\nA: pt 0,0\nB: pt 3,0\nlien A B\n```\nSee the corner?\n',
+    '```vcl\nab: line A B\n```\n',
+  ];
+  const env = { ...process.env, FAKE_CLAUDE_REPLIES: JSON.stringify(replies), FAKE_CLAUDE_LOG: logFile };
+  delete env.ANTHROPIC_API_KEY; // the default is then Claude Code
+  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl',
+    '--claude-bin', path.join(here, 'fake-claude.mjs'), '--effort', 'low'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  tutor.stderr.on('data', (d) => (stderr += d));
+  t.after(() => tutor.kill());
+  await sleep(600);
+
+  await fetch(base + '/ask', { method: 'POST', body: 'What is a right triangle?' });
+  const names = async () => (await (await fetch(base + '/scene')).json()).cmds.map((c) => c.id);
+  assert.ok(await until(async () => (await names()).includes('ab')), `repaired line reached the scene\n${stderr}`);
+  assert.deepEqual((await names()).filter((n) => !n.startsWith('_')), ['A', 'B', 'ab']);
+
+  const log = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  // One process for the whole conversation, locked down to teaching only.
+  assert.equal(log.filter((e) => e.argv).length, 1, 'a single claude process');
+  const { argv, cwd } = log[0];
+  const flag = (f) => argv[argv.indexOf(f) + 1];
+  assert.ok(argv.includes('-p'));
+  assert.equal(flag('--input-format'), 'stream-json');
+  assert.equal(flag('--tools'), '');
+  assert.equal(flag('--setting-sources'), '');
+  assert.equal(flag('--model'), 'claude-opus-5-5');
+  assert.equal(flag('--effort'), 'low');
+  assert.match(readFileSync(flag('--system-prompt-file'), 'utf8'), /VCL primer/);
+  assert.match(cwd, /vcl-tutor-/);
+
+  const [first, second] = log.filter((e) => e.message).map((e) => e.message.message.content);
+  assert.equal(first[0].text, '[board] (empty)');
+  assert.equal(first.at(-1).text, 'What is a right triangle?');
+  assert.match(second[0].text, /^\[viewer\][\s\S]*lien A B/);
 });
