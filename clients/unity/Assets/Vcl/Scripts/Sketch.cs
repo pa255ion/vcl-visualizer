@@ -1,8 +1,10 @@
 // `sketch`: inline SVG drawn like a pen (docs/SPEC.md §4.7), a port of
 // viewer/js/sketch.js. Every outline is traced in document order at an even
 // pace, and each fill fades in once its outline is done. An element with id=
-// (and everything inside it) is a part (an element inside several is in each):
-// `hl f.petal`, `pick … f.stem f.leaf`, and a pin at its centre (`arrow n.left f.stem`).
+// (and everything inside it) is a part (an element inside several is in each),
+// with pins at its centre (f.eye) and at its first and last points (f.eye_start,
+// f.eye_end): `hl f.petal`, `pick … f.stem f.leaf`, `arrow n.left f.stem`.
+// `on=f` places things in its SVG coordinates (pt 120,80 on=f); stroke-dasharray draws dashed.
 // Near-black strokes and fills become the chalk colour (the board is dark); a
 // shape with neither stroke nor fill is drawn as a chalk outline. color= draws it
 // all in one colour (a variant of a kept drawing).
@@ -37,7 +39,8 @@ namespace Vcl
             e.Obj.localPosition = e.ToParent(c["at"]);
             List<Svg.Piece> pieces;
             float height;
-            try { pieces = Svg.Pieces(c.Str("src") ?? "", width, out height); }
+            Func<Vector2, Vector3> svgMap;
+            try { pieces = Svg.Pieces(c.Str("src") ?? "", width, out height, out svgMap); }
             catch (Exception ex) { Log("warning", $"line {c.Line}: sketch: {ex.Message}"); return; }
 
             var items = new List<SketchItem>();
@@ -46,6 +49,7 @@ namespace Vcl
             e.Pins = new Dictionary<string, (Vector3, Vector3)>();
             var boxes = new Dictionary<string, Bounds>();
             var order = new List<string>();
+            var ends = new Dictionary<string, (Vector3 first, Vector3 last)>(); // id → its first and last drawn points
             // Transparent renderers in one sortingOrder draw far to near, measured to their bounds'
             // centre: give every shape the same centre, a little nearer for each later shape,
             // so they stack in document order as in SVG.
@@ -97,7 +101,7 @@ namespace Vcl
                 if (stroke.HasValue && polys.Count > 0)
                 {
                     float w = Mathf.Clamp(pc.StrokeWidth, 0.035f, 0.3f);
-                    var st = new Stroke(e.Body, stroke.Value, w);
+                    var st = new Stroke(e.Body, stroke.Value, w, pc.Dash);
                     st.Obj.transform.localPosition = new Vector3(0, 0, z - 0.001f);
                     e.Strokes.Add(st);
                     tints.Add(e.TrackT(st.Material, "stroke", pc.StrokeAlpha));
@@ -109,6 +113,7 @@ namespace Vcl
                     if (!e.Parts.TryGetValue(id, out var part)) { e.Parts[id] = part = new Part(); order.Add(id); }
                     part.Tints.AddRange(tints);
                     part.Objs.AddRange(objs);
+                    if (pts.Count > 0) ends[id] = (ends.TryGetValue(id, out var en) ? en.first : pts[0], pts[pts.Count - 1]);
                     foreach (var p in pts)
                     {
                         if (boxes.TryGetValue(id, out var b)) { b.Encapsulate(p); boxes[id] = b; }
@@ -119,6 +124,21 @@ namespace Vcl
             }
             foreach (var id in order)
                 if (boxes.TryGetValue(id, out var b)) e.Pins[id] = (new Vector3(b.center.x, b.center.y, 0), Vector3.up);
+            foreach (var id in order)
+                if (ends.TryGetValue(id, out var en))
+                {
+                    e.Pins[id + "_start"] = (en.first, Vector3.up);
+                    e.Pins[id + "_end"] = (en.last, Vector3.up);
+                }
+            // Things placed on it (on=f) use its SVG coordinates, slightly in front (Unity's z points away).
+            var o0 = svgMap(Vector2.zero);
+            float unit = Mathf.Max(1e-6f, svgMap(Vector2.right).x - o0.x), vbW = width / unit, vbH = height / unit;
+            double vx = -o0.x / unit - vbW / 2, vy = o0.y / unit - vbH / 2; // the viewBox's corner
+            e.AxesSelf = new AxesInfo
+            {
+                Is3 = false, X = new[] { vx, vx + vbW }, Y = new[] { vy, vy + vbH },
+                Map = v => { var q = svgMap(new Vector2(v.x, v.y)); q.z = -0.03f - v.z; return q; },
+            };
 
             // The pen covers all outlines by 85% of the time; fills follow their outline.
             float ramp = Mathf.Max(total * 0.15f, 1e-6f);

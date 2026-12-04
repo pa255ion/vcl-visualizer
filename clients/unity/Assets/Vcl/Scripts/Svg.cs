@@ -59,6 +59,7 @@ namespace Vcl
             public Color? Fill, Stroke;
             public bool FillSet, StrokeSet;
             public float StrokeWidth, FillAlpha, StrokeAlpha;
+            public bool Dash; // stroke-dasharray (on the element itself) other than none
             public List<string> Ids;
         }
 
@@ -67,7 +68,7 @@ namespace Vcl
             public Color? Fill = Color.black, Stroke;
             public float StrokeWidth = 1, Opacity = 1, FillOpacity = 1, StrokeOpacity = 1, FontSize = 16;
             public string Anchor = "start", Join = "miter", Cap = "butt";
-            public bool Bold, FillSet, StrokeSet;
+            public bool Bold, FillSet, StrokeSet, Dash;
             public List<string> Ids = new List<string>();
             public Matrix4x4 M = Matrix4x4.identity;
             public Paint Clone() => (Paint)MemberwiseClone();
@@ -104,10 +105,14 @@ namespace Vcl
         }
 
         /// <summary>The document's shapes in document order (text is skipped), for `sketch`.</summary>
-        public static List<Piece> Pieces(string markup, float width, out float height)
+        public static List<Piece> Pieces(string markup, float width, out float height) => Pieces(markup, width, out height, out _);
+
+        /// <summary>The same, and the map from SVG coordinates to the sketch's own space (centred, y up).</summary>
+        public static List<Piece> Pieces(string markup, float width, out float height, out Func<Vector2, Vector3> map)
         {
             var pieces = new List<Piece>();
-            Walk(markup, width, null, pieces, out height);
+            var ctx = Walk(markup, width, null, pieces, out height);
+            map = ctx.P;
             return pieces;
         }
 
@@ -144,6 +149,10 @@ namespace Vcl
             var tr = el.GetAttribute("transform");
             if (!string.IsNullOrEmpty(tr)) p.M = p.M * Transform(tr);
             Style(el, p);
+            // As the web viewer: only the element's own stroke-dasharray (attribute or style) counts.
+            var dm = Regex.Match(el.GetAttribute("style") ?? "", @"stroke-dasharray\s*:\s*([^;]+)");
+            var da = el.HasAttribute("stroke-dasharray") ? el.GetAttribute("stroke-dasharray") : dm.Success ? dm.Groups[1].Value : null;
+            p.Dash = da != null && da.Trim() != "none";
             if (el.GetAttribute("display") == "none" || el.GetAttribute("visibility") == "hidden") return;
             var id = el.GetAttribute("id");
             if (!string.IsNullOrEmpty(id)) p.Ids = new List<string>(p.Ids) { id };
@@ -219,7 +228,7 @@ namespace Vcl
                     Subpaths = world.Select(w => (w.Item1.Select(ctx.P).ToList(), w.closed)).ToList(),
                     Fill = p.Fill, Stroke = p.Stroke, FillSet = p.FillSet, StrokeSet = p.StrokeSet,
                     StrokeWidth = p.StrokeWidth * sc * ctx.K, FillAlpha = p.FillOpacity * p.Opacity, StrokeAlpha = p.StrokeOpacity * p.Opacity,
-                    Ids = p.Ids,
+                    Ids = p.Ids, Dash = p.Dash,
                 });
                 return;
             }

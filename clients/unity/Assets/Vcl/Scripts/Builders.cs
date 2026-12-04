@@ -55,6 +55,9 @@ namespace Vcl
                 case "contour": BuildContour(e, c); break;
                 case "svg": BuildSvg(e, c); break;
                 case "sketch": BuildSketch(e, c); break;
+                case "ellipse": BuildEllipse(e, c); break;
+                case "arc": BuildArc(e, c); break;
+                case "divide": BuildDivide(e, c); break;
                 case "fig": BuildFig(e, c); break;
                 case "model": BuildModel(e, c); break;
                 default: BuildPlaceholder(e, c); break;
@@ -277,7 +280,7 @@ namespace Vcl
             }
             if (c.Has("label")) e.AddLabel(c.Str("label"), V0);
             var color = Draw.Hex(c.Str("color"));
-            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.05f), Color = color, FillColor = c.Has("fill") ? Draw.Hex(c.Str("fill")) : color, FillOpacity = c.Has("fill") ? 0.55f : 0.18f });
+            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.05f), Color = color, Dash = c.Bool("dash"), FillColor = c.Has("fill") ? Draw.Hex(c.Str("fill")) : color, FillOpacity = c.Has("fill") ? 0.55f : 0.18f });
         }
 
         void ClosedShape(Entity e, Cmd c, List<Vector3> pts)
@@ -288,7 +291,7 @@ namespace Vcl
                 var moved = pts.Select(p => p + at).ToList();
                 return new StrokeSpec { Polys = new List<List<Vector3>> { moved }, Fill = c.Has("fill") ? moved : null, FixedOrigin = true };
             }
-            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.05f), Color = Draw.Hex(c.Str("color")), FillColor = c.Has("fill") ? Draw.Hex(c.Str("fill")) : (Color?)null, FillOpacity = 0.55f });
+            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.05f), Color = Draw.Hex(c.Str("color")), Dash = c.Bool("dash"), FillColor = c.Has("fill") ? Draw.Hex(c.Str("fill")) : (Color?)null, FillOpacity = 0.55f });
         }
 
         void BuildRect(Entity e, Cmd c)
@@ -343,7 +346,99 @@ namespace Vcl
             }
             if (c.Has("label")) e.AddLabel(c.Str("label"), V0);
             var color = Draw.Hex(c.Str("color") ?? "#ffcc66");
-            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.045f), Color = color, FillColor = color, FillOpacity = right ? 0 : 0.18f });
+            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.045f), Color = color, Dash = c.Bool("dash"), FillColor = color, FillOpacity = right ? 0 : 0.18f });
+        }
+
+        /// <summary>`ellipse`: radii rx,ry, turned rot= degrees (counter-clockwise), traced from its top.</summary>
+        void BuildEllipse(Entity e, Cmd c)
+        {
+            var radii = Raw(c["radii"]);
+            float rx = radii.x, ry = radii.y, th = c.Flt("rot", 0) * Mathf.Deg2Rad;
+            const int n = 96;
+            e.Obj.localPosition = e.ToParent(c["at"]);
+            var pts = new List<Vector3>();
+            for (int i = 0; i <= n; i++)
+            {
+                float t = Mathf.PI / 2 - i / (float)n * 2 * Mathf.PI;
+                float x = rx * Mathf.Cos(t), y = ry * Mathf.Sin(t);
+                pts.Add(new Vector3(x * Mathf.Cos(th) - y * Mathf.Sin(th), x * Mathf.Sin(th) + y * Mathf.Cos(th), 0));
+            }
+            ClosedShape(e, c, pts);
+            LabelFor(e, c, new Vector3(0, Mathf.Max(rx, ry) + 0.3f, 0));
+        }
+
+        /// <summary>`arc`: around `at`, radius r, from..to degrees (0 = right, counter-clockwise); start/end anchors; head= arrows.</summary>
+        void BuildArc(Entity e, Cmd c)
+        {
+            e.Obj.localPosition = e.ToParent(c["at"]);
+            var span = c.List("span");
+            float a0 = Convert.ToSingle(span[0]), a1 = Convert.ToSingle(span[1]), r = c.Flt("r", 1);
+            int n = Mathf.Max(8, Mathf.CeilToInt(Mathf.Abs(a1 - a0) / 3));
+            var pts = new List<Vector3>();
+            for (int i = 0; i <= n; i++)
+            {
+                float t = (a0 + (a1 - a0) * i / n) * Mathf.Deg2Rad;
+                pts.Add(new Vector3(r * Mathf.Cos(t), r * Mathf.Sin(t), 0));
+            }
+            float mid = (a0 + a1) / 2 * Mathf.Deg2Rad;
+            StrokeSpec Spec()
+            {
+                var at = e.Obj.localPosition;
+                var w = pts.Select(p => p + at).ToList();
+                return new StrokeSpec
+                {
+                    Polys = new List<List<Vector3>> { w }, Ends = new[] { w[0], w[w.Count - 1] },
+                    Label = at + new Vector3(Mathf.Cos(mid), Mathf.Sin(mid), 0) * (r + 0.35f), FixedOrigin = true,
+                };
+            }
+            if (c.Has("label")) e.AddLabel(c.Str("label"), V0);
+            string head = c.Str("head") ?? "none";
+            StrokeEntity(e, Spec, new StrokeOpts
+            {
+                Width = c.Flt("width", 0.05f), Color = Draw.Hex(c.Str("color")), Dash = c.Bool("dash"),
+                HeadEnd = head == "end" || head == "both", HeadStart = head == "start" || head == "both",
+            });
+        }
+
+        /// <summary>`divide`: from–to in n equal parts, a tick at each division (pins P0…Pn), labels= beside each part.</summary>
+        void BuildDivide(Entity e, Cmd c)
+        {
+            int n = Mathf.Max(1, (int)c.Flt("n", 2));
+            float tick = c.Flt("tick", 0.25f);
+            bool line = c.Bool("segment", true); // segment=false: ticks only
+            var color = Draw.Hex(c.Str("color"));
+            StrokeSpec Spec()
+            {
+                var A = e.ToParent(c["from"]);
+                var B = e.ToParent(c["to"]);
+                var d = B - A;
+                var nrm = new Vector3(-d.y, d.x, 0).normalized * (tick / 2);
+                var polys = new List<List<Vector3>>();
+                if (line) polys.Add(new List<Vector3> { A, B });
+                for (int k = 0; k <= n; k++)
+                {
+                    var P = Vector3.Lerp(A, B, k / (float)n);
+                    polys.Add(new List<Vector3> { P - nrm, P + nrm });
+                }
+                return new StrokeSpec { Polys = polys, Ends = new[] { A, B }, Live = IsRef(c["from"]) || IsRef(c["to"]) };
+            }
+            StrokeEntity(e, Spec, new StrokeOpts { Width = c.Flt("width", 0.04f), Color = color, Dash = c.Bool("dash") });
+            // Pins and labels, in its own space.
+            var a = e.ParentToLocal(e.ToParent(c["from"]));
+            var b = e.ParentToLocal(e.ToParent(c["to"]));
+            var dd = b - a;
+            var side = new Vector3(-dd.y, dd.x, 0).normalized;
+            if (side.x < 0 || (Mathf.Abs(side.x) < 1e-6f && side.y < 0)) side = -side; // labels to the right (or above)
+            e.Pins = new Dictionary<string, (Vector3, Vector3)>();
+            for (int k = 0; k <= n; k++) e.Pins[$"P{k}"] = (Vector3.Lerp(a, b, k / (float)n), side);
+            var labels = c.Has("labels") ? c.Str("labels").Split(',').Select(x => x.Trim()).ToList() : new List<string>();
+            for (int k = 0; k < labels.Count; k++)
+            {
+                var t = Draw.Text(e.Body, labels[k], 0.34f, color, side.x > 0.5f ? "left" : "center");
+                e.Track(t, "label");
+                t.transform.localPosition = Vector3.Lerp(a, b, (k + 0.5f) / n) + side * (tick / 2 + 0.2f);
+                if (e.In3D) e.Billboards.Add(t.transform);
+            }
         }
 
         // ── text ──

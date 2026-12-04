@@ -26,7 +26,7 @@ const DEFAULT_FX = {
   box: 'grow', sphere: 'grow', cyl: 'grow', model: 'grow',
 };
 const DRAWABLE = new Set(['line', 'arrow', 'path', 'poly', 'rect', 'circle', 'angle', 'edge', 'axes', 'plot', 'surf',
-  'part', 'wire', 'block', 'frame', 'wave', 'nn', 'bars', 'hist', 'scatter', 'errbar', 'contour', 'sketch']);
+  'part', 'wire', 'block', 'frame', 'wave', 'nn', 'bars', 'hist', 'scatter', 'errbar', 'contour', 'sketch', 'ellipse', 'arc', 'divide']);
 
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2] ?? 0);
 const isRef = (p) => p && !Array.isArray(p) && typeof p === 'object';
@@ -48,6 +48,8 @@ class Entity {
     this.cmd = cmd;
     this.parentEnt = parentEnt; // axes or group entity, or null
     this.axes = parentEnt?.axes && cmd.on ? parentEnt.axes : null;
+    // The coordinates it is placed in (axes, figures and sketches later set `axes` to their own).
+    this.placedIn = this.axes;
     this.obj = new THREE.Group();
     this.obj.name = cmd.id;
     this.body = new THREE.Group();
@@ -79,10 +81,19 @@ class Entity {
   }
   own(d) { this.disposables.push(d); return d; }
 
+  /** Its groups' opacity (fade a group: its members fade with it). */
+  get groupOpacity() {
+    let o = 1;
+    for (let g = this.parentEnt; g; g = g.parentEnt) if (g.op === 'group') o *= g.opacity;
+    return o;
+  }
+
   applyOpacity() {
     // `dim`: a part faded on its own (fade n.L1 0.2).
-    for (const m of this.mats) m.opacity = m.userData.base * this.opacity * (this.factor[m.userData.role] ?? 1) * (m.userData.dim ?? 1);
-    this.obj.visible = this.opacity > 0.002;
+    const o = this.opacity * this.groupOpacity;
+    for (const m of this.mats) m.opacity = m.userData.base * o * (this.factor[m.userData.role] ?? 1) * (m.userData.dim ?? 1);
+    this.obj.visible = o > 0.002;
+    if (this.op === 'group') for (const e of this.rt.entities.values()) if (e.parentEnt === this) e.applyOpacity();
   }
   setOpacity(o) { this.opacity = o; this.applyOpacity(); }
 
@@ -103,7 +114,7 @@ class Entity {
 
   /** Point (IR) → parent space. */
   toParent(pt) {
-    if (!isRef(pt)) return this.axes ? this.axes.map(V(pt)) : V(pt);
+    if (!isRef(pt)) return this.placedIn ? this.placedIn.map(V(pt)) : V(pt);
     const w = this.rt.refWorld(pt);
     return this.parentObj.worldToLocal(w);
   }
@@ -819,7 +830,7 @@ H.spin = function (c) {
 
 for (const op of ['pt', 'line', 'arrow', 'path', 'poly', 'rect', 'circle', 'angle', 'text', 'tex', 'node', 'edge', 'img',
   'axes', 'plot', 'surf', 'box', 'sphere', 'cyl', 'model', 'svg', 'fig', 'part', 'wire', 'block', 'frame', 'code', 'table', 'wave',
-  'nn', 'grid', 'bits', 'bars', 'hist', 'scatter', 'errbar', 'band', 'contour', 'sketch'])
+  'nn', 'grid', 'bits', 'bars', 'hist', 'scatter', 'errbar', 'band', 'contour', 'sketch', 'ellipse', 'arc', 'divide'])
   H[op] = function (c) { return this.create(c); };
 
 // ───────────────────────────── builders ─────────────────────────────
@@ -977,7 +988,7 @@ BUILD.poly = function (e, c) {
   };
   if (c.label !== undefined) e.addLabel(c.label, new THREE.Vector3());
   const color = c.color ?? FG;
-  strokeEntity(e, spec, { width: c.width ?? 0.05, color, fillColor: c.fill ?? color, fillOpacity: c.fill ? 0.55 : 0.18 });
+  strokeEntity(e, spec, { width: c.width ?? 0.05, color, dash: c.dash, fillColor: c.fill ?? color, fillOpacity: c.fill ? 0.55 : 0.18 });
 };
 
 BUILD.rect = function (e, c) {
@@ -985,7 +996,7 @@ BUILD.rect = function (e, c) {
   e.obj.position.copy(e.toParent(c.at));
   const pts = D.roundedRectPoints(w, h, c.radius ?? 0);
   const spec = () => ({ polys: [pts.map((p) => p.clone().add(e.obj.position))], fill: c.fill ? pts.map((p) => p.clone().add(e.obj.position)) : null, fixedOrigin: true });
-  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, fillColor: c.fill ?? null, fillOpacity: 0.55 });
+  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, dash: c.dash, fillColor: c.fill ?? null, fillOpacity: 0.55 });
   labelFor(e, c, new THREE.Vector3(0, h / 2 + 0.3, 0));
 };
 
@@ -993,7 +1004,7 @@ BUILD.circle = function (e, c) {
   e.obj.position.copy(e.toParent(c.at));
   const pts = D.circlePoints(c.r).map((p) => new THREE.Vector3(p.y, p.x, 0)); // start at the top, clockwise
   const spec = () => ({ polys: [pts.map((p) => p.clone().add(e.obj.position))], fill: c.fill ? pts.map((p) => p.clone().add(e.obj.position)) : null, fixedOrigin: true });
-  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, fillColor: c.fill ?? null, fillOpacity: 0.55 });
+  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, dash: c.dash, fillColor: c.fill ?? null, fillOpacity: 0.55 });
   labelFor(e, c, new THREE.Vector3(0, c.r + 0.3, 0));
 };
 
@@ -1022,7 +1033,70 @@ BUILD.angle = function (e, c) {
   };
   if (c.label !== undefined) e.addLabel(c.label, new THREE.Vector3());
   const color = c.color ?? '#ffcc66';
-  strokeEntity(e, spec, { width: c.width ?? 0.045, color, fillColor: color, fillOpacity: c.right ? 0 : 0.18 });
+  strokeEntity(e, spec, { width: c.width ?? 0.045, color, dash: c.dash, fillColor: color, fillOpacity: c.right ? 0 : 0.18 });
+};
+
+// ellipse: radii rx,ry, turned rot= degrees (counter-clockwise), traced from its top.
+BUILD.ellipse = function (e, c) {
+  e.obj.position.copy(e.toParent(c.at));
+  const [rx, ry] = c.radii, th = (c.rot ?? 0) * DEG, n = 96;
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = Math.PI / 2 - (i / n) * 2 * Math.PI;
+    const x = rx * Math.cos(t), y = ry * Math.sin(t);
+    pts.push(new THREE.Vector3(x * Math.cos(th) - y * Math.sin(th), x * Math.sin(th) + y * Math.cos(th), 0));
+  }
+  const spec = () => ({ polys: [pts.map((p) => p.clone().add(e.obj.position))], fill: c.fill ? pts.map((p) => p.clone().add(e.obj.position)) : null, fixedOrigin: true });
+  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, dash: c.dash, fillColor: c.fill ?? null, fillOpacity: 0.55 });
+  labelFor(e, c, new THREE.Vector3(0, Math.max(rx, ry) + 0.3, 0));
+};
+
+// arc: around `at`, radius r, from..to degrees (0 = right, counter-clockwise); start/end anchors; head= arrows.
+BUILD.arc = function (e, c) {
+  e.obj.position.copy(e.toParent(c.at));
+  const [a0, a1] = c.span, n = Math.max(8, Math.ceil(Math.abs(a1 - a0) / 3));
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = (a0 + ((a1 - a0) * i) / n) * DEG;
+    pts.push(new THREE.Vector3(c.r * Math.cos(t), c.r * Math.sin(t), 0));
+  }
+  const mid = ((a0 + a1) / 2) * DEG;
+  const spec = () => {
+    const w = pts.map((p) => p.clone().add(e.obj.position));
+    return { polys: [w], ends: [w[0], w[w.length - 1]], label: e.obj.position.clone().add(new THREE.Vector3(Math.cos(mid), Math.sin(mid), 0).multiplyScalar(c.r + 0.35)), fixedOrigin: true };
+  };
+  if (c.label !== undefined) e.addLabel(c.label, new THREE.Vector3());
+  const head = c.head ?? 'none';
+  strokeEntity(e, spec, { width: c.width ?? 0.05, color: c.color ?? FG, dash: c.dash, heads: { end: head === 'end' || head === 'both', start: head === 'start' || head === 'both' } });
+};
+
+// divide: from–to in n equal parts, a tick at each division (pins P0…Pn), labels= beside each part.
+BUILD.divide = function (e, c) {
+  const n = c.n ?? 2, tick = c.tick ?? 0.25;
+  const spec = () => {
+    const A = e.toParent(c.from), B = e.toParent(c.to);
+    const d = B.clone().sub(A), nrm = new THREE.Vector3(-d.y, d.x, 0).normalize().multiplyScalar(tick / 2);
+    const marks = [];
+    for (let k = 0; k <= n; k++) {
+      const P = A.clone().lerp(B, k / n);
+      marks.push([P.clone().sub(nrm), P.clone().add(nrm)]);
+    }
+    return { polys: c.segment === false ? marks : [[A, B], ...marks], ends: [A, B], live: [c.from, c.to].some(isRef) };
+  };
+  strokeEntity(e, spec, { width: c.width ?? 0.04, color: c.color ?? FG, dash: c.dash });
+  // Pins and labels, in its own space.
+  const A = e.parentToLocal(e.toParent(c.from)), B = e.parentToLocal(e.toParent(c.to));
+  const d = B.clone().sub(A), side = new THREE.Vector3(-d.y, d.x, 0).normalize();
+  if (side.x < 0 || (Math.abs(side.x) < 1e-6 && side.y < 0)) side.negate(); // labels to the right (or above)
+  e.pins = {};
+  for (let k = 0; k <= n; k++) e.pins[`P${k}`] = { at: A.clone().lerp(B, k / n), dir: side.clone() };
+  const labels = c.labels ? c.labels.split(',').map((x) => x.trim()) : [];
+  labels.forEach((text, k) => {
+    const tp = e.own(new TextPlane(text, { size: 0.34, color: c.color ?? FG, align: side.x > 0.5 ? 'left' : 'center' }));
+    e.track(tp.material, 'label');
+    tp.placeAt(A.clone().lerp(B, (k + 0.5) / n).addScaledVector(side, tick / 2 + 0.2));
+    e.body.add(tp.mesh);
+  });
 };
 
 function textEntity(e, c, { size = 0.5, weight = 600, tex = false } = {}) {

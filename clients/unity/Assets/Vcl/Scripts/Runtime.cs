@@ -130,19 +130,33 @@ namespace Vcl
             return tint;
         }
 
+        /// <summary>Its groups' opacity (fade a group: its members fade with it).</summary>
+        public float GroupOpacity
+        {
+            get
+            {
+                float o = 1;
+                for (var g = ParentEnt; g != null; g = g.ParentEnt) if (g.Op == "group") o *= g.Opacity;
+                return o;
+            }
+        }
+
         public void ApplyOpacity()
         {
+            float o = Opacity * GroupOpacity;
             foreach (var t in Tints)
             {
                 float f = Factor.TryGetValue(t.Role, out var x) ? x : 1;
                 var c = t.Color;
-                c.a = t.BaseAlpha * Opacity * f * t.Dim;
+                c.a = t.BaseAlpha * o * f * t.Dim;
                 t.Apply(c);
             }
-            bool vis = Opacity > 0.002f;
+            bool vis = o > 0.002f;
             if (Body.gameObject.activeSelf != vis) Body.gameObject.SetActive(vis);
             foreach (Transform ch in Obj)
                 if (ch != Body && Rt.EntityOf(ch) == null && ch.gameObject.activeSelf != vis) ch.gameObject.SetActive(vis);
+            if (Op == "group")
+                foreach (var m in Rt.Entities.Values) if (m.ParentEnt == this) m.ApplyOpacity();
         }
 
         public void SetOpacity(float o)
@@ -208,7 +222,7 @@ namespace Vcl
         public static readonly HashSet<string> Drawable = new HashSet<string>
         {
             "line", "arrow", "path", "poly", "rect", "circle", "angle", "edge", "axes", "plot", "surf",
-            "part", "wire", "block", "frame", "wave", "nn", "bars", "hist", "scatter", "errbar", "contour", "sketch",
+            "part", "wire", "block", "frame", "wave", "nn", "bars", "hist", "scatter", "errbar", "contour", "sketch", "ellipse", "arc", "divide",
         };
 
         public readonly Transform Stage;
@@ -800,7 +814,7 @@ namespace Vcl
         {
             "pt", "line", "arrow", "path", "poly", "rect", "circle", "angle", "text", "tex", "node", "edge", "img",
             "axes", "plot", "surf", "box", "sphere", "cyl", "model", "svg", "fig", "part", "wire", "block", "frame", "code", "table", "wave",
-            "nn", "grid", "bits", "bars", "hist", "scatter", "errbar", "band", "contour", "sketch",
+            "nn", "grid", "bits", "bars", "hist", "scatter", "errbar", "band", "contour", "sketch", "ellipse", "arc", "divide",
         };
 
         Task Handle(Cmd c)

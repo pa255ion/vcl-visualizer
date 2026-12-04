@@ -1,7 +1,9 @@
 // `sketch`: inline SVG drawn like a pen (docs/SPEC.md §4.7). Every outline is
 // traced in document order at an even pace, and each fill fades in once its
 // outline is done. An element with id= (and everything inside it) is a part
-// (an element inside several is in each):
+// (an element inside several is in each), with pins at its centre (f.eye) and at
+// its first and last points (f.eye_start, f.eye_end); `on=f` places things in its
+// SVG coordinates (pt 120,80 on=f). stroke-dasharray draws dashed:
 // `hl f.petal`, `pick … f.stem f.leaf`, and a pin at its centre (`arrow n.left f.stem`).
 // Near-black strokes and fills become the board's chalk colour (the board is dark);
 // a shape with neither stroke nor fill is drawn as a chalk outline. color= draws
@@ -74,6 +76,7 @@ export function addSketch(BUILD, { FG, labelFor }) {
     e.parts = {};
     e.pins = {};
     const partBoxes = new Map();
+    const partEnds = new Map(); // id → [first point, last point]
     const addToPart = (id, mats, objs, pts) => {
       if (!id) return;
       const part = (e.parts[id] ??= { mats: [], objs: [] });
@@ -82,6 +85,7 @@ export function addSketch(BUILD, { FG, labelFor }) {
       const box = partBoxes.get(id) ?? new THREE.Box3();
       for (const p of pts) box.expandByPoint(p);
       partBoxes.set(id, box);
+      if (pts.length) { const ends = partEnds.get(id); partEnds.set(id, [ends?.[0] ?? pts[0], pts[pts.length - 1]]); }
     };
 
     data.paths.forEach((path, k) => {
@@ -122,7 +126,8 @@ export function addSketch(BUILD, { FG, labelFor }) {
       }
       if (stroke) {
         const w = Math.min(0.3, Math.max(0.035, (style.strokeWidth ?? 1) * s));
-        const st = e.own(new D.Stroke({ color: stroke, width: w }));
+        const da = node && (node.getAttribute('stroke-dasharray') ?? /stroke-dasharray\s*:\s*([^;]+)/.exec(node.getAttribute('style') ?? '')?.[1]);
+        const st = e.own(new D.Stroke({ color: stroke, width: w, dash: !!da && da.trim() !== 'none' }));
         st.material.opacity = (style.strokeOpacity ?? 1) * (style.opacity ?? 1);
         e.track(st.material, 'stroke');
         st.obj.position.z = z + 0.0005;
@@ -136,6 +141,12 @@ export function addSketch(BUILD, { FG, labelFor }) {
       items.push(item);
     });
     for (const [id, box] of partBoxes) if (!box.isEmpty()) e.pins[id] = { at: box.getCenter(V3(0, 0)), dir: V3(0, 1) };
+    for (const [id, [a, b]] of partEnds) {
+      e.pins[`${id}_start`] = { at: a.clone(), dir: V3(0, 1) };
+      e.pins[`${id}_end`] = { at: b.clone(), dir: V3(0, 1) };
+    }
+    // Things placed on it (on=f) use its SVG coordinates.
+    e.axes = { is3: false, x: [vb[0], vb[0] + vb[2]], y: [vb[1], vb[1] + vb[3]], map: (v) => V3(v.x, v.y, 0).applyMatrix4(M).setZ(0.03 + (v.z ?? 0)), plots: 0 };
 
     // Drawing: the pen covers all outlines by 85% of the time; fills follow their outline.
     const ramp = Math.max(total * 0.15, 1e-6);

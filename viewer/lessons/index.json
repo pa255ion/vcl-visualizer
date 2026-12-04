@@ -64,6 +64,10 @@
     "title": "Sketches (drawn stroke by stroke, with parts)"
   },
   {
+    "file": "drawing-head.vcl",
+    "title": "Drawing a head (guides, thirds, a turning ball)"
+  },
+  {
     "file": "figures.vcl",
     "title": "Figures from code (matplotlib, Octave; needs vcl serve or a published copy)"
   }

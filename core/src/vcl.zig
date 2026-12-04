@@ -160,10 +160,15 @@ pub const ops = [_]Op{
     .{ .name = "line", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ width, dash }, .dur = 0.6 },
     .{ .name = "arrow", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ width, dash, W("head", &.{ "end", "both" }) }, .dur = 0.6 },
     .{ .name = "path", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 2 }}, .keys = &.{ width, dash, P("closed", .boolean), P("smooth", .boolean) }, .dur = 0.9 },
-    .{ .name = "poly", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 3 }}, .keys = &.{ fill, width }, .dur = 0.6 },
-    .{ .name = "rect", .kind = .draw, .pos = &.{ P("at", .point), P("size", .vec) }, .keys = &.{ fill, width, P("radius", .num) }, .dur = 0.6 },
-    .{ .name = "circle", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num) }, .keys = &.{ fill, width }, .dur = 0.6 },
-    .{ .name = "angle", .kind = .draw, .pos = &.{ P("a", .point), P("vertex", .point), P("b", .point) }, .keys = &.{ P("radius", .num), P("right", .boolean), width }, .dur = 0.5 },
+    .{ .name = "poly", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 3 }}, .keys = &.{ fill, width, dash }, .dur = 0.6 },
+    .{ .name = "rect", .kind = .draw, .pos = &.{ P("at", .point), P("size", .vec) }, .keys = &.{ fill, width, dash, P("radius", .num) }, .dur = 0.6 },
+    .{ .name = "circle", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num) }, .keys = &.{ fill, width, dash }, .dur = 0.6 },
+    // ellipse: radii rx,ry, turned rot= degrees; arc: radius and a span of angles (degrees, 0 = right, counter-clockwise).
+    .{ .name = "ellipse", .kind = .draw, .pos = &.{ P("at", .point), P("radii", .vec) }, .keys = &.{ fill, width, dash, P("rot", .num) }, .dur = 0.6 },
+    .{ .name = "arc", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num), P("span", .range) }, .keys = &.{ width, dash, W("head", &.{ "none", "end", "start", "both" }) }, .dur = 0.6 },
+    // divide: a segment split into n equal parts, with ticks; pins P0…Pn; labels= one per part.
+    .{ .name = "divide", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ P("n", .num), P("labels", .str), P("tick", .num), width, dash, P("segment", .boolean) }, .dur = 0.8 },
+    .{ .name = "angle", .kind = .draw, .pos = &.{ P("a", .point), P("vertex", .point), P("b", .point) }, .keys = &.{ P("radius", .num), P("right", .boolean), width, dash }, .dur = 0.5 },
     .{ .name = "text", .kind = .draw, .pos = &.{ P("at", .point), P("text", .str) }, .keys = &.{ size, W("align", &.{ "left", "center", "right" }) }, .dur = 0.5 },
     .{ .name = "tex", .kind = .draw, .pos = &.{ P("at", .point), .{ .name = "text", .ty = .str, .raw = true } }, .keys = &.{size}, .dur = 0.6 },
     .{ .name = "node", .kind = .draw, .pos = &.{ P("at", .point), P("text", .str) }, .keys = &.{ W("shape", &.{ "circle", "box", "pill", "none" }), fill, size }, .dur = 0.5 },
@@ -1133,6 +1138,28 @@ const LineParser = struct {
         if (std.mem.eql(u8, op.name, "fig") and std.mem.trim(u8, fieldStr(fields.items, "code").?, " \t\r\n").len == 0)
             return p.fail("fig: the code is empty; put it in a <<END block: f: fig 0,0 python <<END … END", .{});
         if (std.mem.eql(u8, op.name, "say") and !hasKey(keyed.items, "dur")) dur = speechDuration(fields.items[0].val.str);
+        if (std.mem.eql(u8, op.name, "divide")) {
+            // n defaults to 2 (halves); labels, if given, one per part.
+            const nv = fieldVal(fields.items, "n");
+            const n = if (nv) |v| v.num else 2;
+            if (n != @floor(n) or n < 2 or n > 24) return p.fail("divide: n must be a whole number of parts, 2..24", .{});
+            if (nv == null) try fields.append(p.arena, .{ .name = "n", .val = .{ .num = 2 } });
+            if (fieldStr(fields.items, "labels")) |l| {
+                var k: usize = 0;
+                var it = std.mem.splitScalar(u8, l, ',');
+                while (it.next()) |_| k += 1;
+                if (k != @as(usize, @intFromFloat(n))) return p.fail("divide: {d} labels for {d} parts; give one per part (or none)", .{ k, n });
+            }
+        }
+        if (std.mem.eql(u8, op.name, "ellipse")) {
+            const r = fields.items[1].val.vec;
+            if (r[0] <= 0 or r[1] <= 0) return p.fail("ellipse: radii must be > 0: rx,ry", .{});
+        }
+        if (std.mem.eql(u8, op.name, "arc")) {
+            const sp = fields.items[2].val.range;
+            if (fields.items[1].val.num <= 0) return p.fail("arc: the radius must be > 0", .{});
+            if (sp[0] == sp[1]) return p.fail("arc: the span {d}..{d} is empty; give from..to in degrees (0 is right, 90 up)", .{ sp[0], sp[1] });
+        }
         if (std.mem.eql(u8, op.name, "sketch")) {
             p.sketch = try p.checkSketch(fieldStr(fields.items, "src").?);
             const info = p.sketch.?;
@@ -1198,6 +1225,11 @@ const LineParser = struct {
                 };
             } else if (std.mem.eql(u8, op.name, "sketch")) {
                 ports = p.sketch.?.ids;
+            } else if (std.mem.eql(u8, op.name, "divide")) {
+                const n: usize = @intFromFloat(fieldVal(fields.items, "n").?.num);
+                var all: std.ArrayList(u8) = .empty;
+                for (0..n + 1) |k| try all.print(p.arena, "{s}P{d}", .{ if (k > 0) "," else "", k });
+                ports = all.items;
             } else if (std.mem.eql(u8, op.name, "block")) {
                 var all: std.ArrayList(u8) = .empty;
                 for ([_][]const u8{ "in", "out", "top", "bottom" }) |side| {
@@ -1776,8 +1808,9 @@ const LineParser = struct {
                 const e = try p.lookup(text);
                 if (param.of_op) |want| if (!std.mem.eql(u8, e.op, want)) {
                     // Things can sit on a figure from code too: in its axes' data coordinates.
-                    const on_fig = std.mem.eql(u8, param.name, "on") and std.mem.eql(u8, e.op, "fig");
-                    if (!on_fig) return p.fail("{s}: '{s}' is a {s}, not {s}{s}", .{ op, text, e.op, want, if (std.mem.eql(u8, param.name, "on")) " or fig" else "" });
+                    // …and in a sketch, in its own SVG coordinates.
+                    const on_fig = std.mem.eql(u8, param.name, "on") and (std.mem.eql(u8, e.op, "fig") or std.mem.eql(u8, e.op, "sketch"));
+                    if (!on_fig) return p.fail("{s}: '{s}' is a {s}, not {s}{s}", .{ op, text, e.op, want, if (std.mem.eql(u8, param.name, "on")) ", fig or sketch" else "" });
                 };
                 return .{ .id = text };
             },
@@ -2699,7 +2732,7 @@ const LineParser = struct {
             var dup = std.mem.splitScalar(u8, ids.items, ',');
             while (dup.next()) |d| if (std.mem.eql(u8, d, id)) return p.fail("sketch: id \"{s}\" is used twice", .{id});
             if (ids.items.len > 0) try ids.append(p.arena, ',');
-            try ids.appendSlice(p.arena, id);
+            try ids.print(p.arena, "{s},{s}_start,{s}_end", .{ id, id, id }); // pins at its first and last points
         }
         var shapes: usize = 0;
         for ([_][]const u8{ "<path", "<circle", "<ellipse", "<rect", "<line", "<polyline", "<polygon" }) |tag| {
@@ -3866,6 +3899,49 @@ test "def and use: define once, place many times; defs outlive clear" {
     try testing.expect(has(got, "\"line\":13,\"msg\":\"def: 'text' is an op; pick another name\""));
 }
 
+test "drawing: ellipse, arc, divide, dash everywhere, on=sketch and sketch start/end pins" {
+    const got = try runLines(
+        \\d: divide -4,-3 -4,3 n=3 labels="hair,brow,nose"
+        \\hl d.P1
+        \\e: ellipse 0,0 2,1 rot=20 dash=true
+        \\a: arc 3,0 1 0..270 head=end
+        \\arrow a.end 6,2
+        \\c: circle 0,0 3 dash=true width=0.02
+        \\f: sketch 0,0 <<END
+        \\<svg viewBox="0 0 100 100"><path id="mid" d="M50 0 L50 100"/></svg>
+        \\END
+        \\arrow 5,3 f.mid_end
+        \\pt 50,25 on=f label="a third"
+        \\divide 0,0 1,1 n=1
+        \\divide 0,0 1,1 n=2 labels="one"
+        \\ellipse 0,0 0,1
+        \\arc 0,0 1 30..30
+        \\divide f.mid_start f.mid_end n=4
+        \\pt 1,1 on=c
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(has(got, "{\"op\":\"divide\",\"id\":\"d\",\"line\":1,\"par\":false,\"dur\":0.8,\"from\":[-4,-3,0],\"to\":[-4,3,0],\"n\":3,\"labels\":\"hair,brow,nose\"}"));
+    try testing.expect(has(got, "{\"op\":\"hl\",\"line\":2,\"par\":false,\"dur\":0.8,\"ids\":[\"d.P1\"]}"));
+    try testing.expect(has(got, "\"op\":\"ellipse\",\"id\":\"e\",\"line\":3,\"par\":false,\"dur\":0.6,\"at\":[0,0,0],\"radii\":[2,1,0],\"rot\":20,\"dash\":true}"));
+    try testing.expect(has(got, "\"op\":\"arc\",\"id\":\"a\",\"line\":4,\"par\":false,\"dur\":0.6,\"at\":[3,0,0],\"r\":1,\"span\":[0,270],\"head\":\"end\"}"));
+    try testing.expect(has(got, "\"from\":{\"ref\":\"a\",\"anchor\":\"end\""));
+    try testing.expect(has(got, "\"op\":\"circle\",\"id\":\"c\",\"line\":6,\"par\":false,\"dur\":0.6,\"at\":[0,0,0],\"r\":3,\"dash\":true,\"width\":0.02}"));
+    try testing.expect(has(got, "\"to\":{\"ref\":\"f\",\"anchor\":\"mid_end\""));
+    try testing.expect(has(got, "\"at\":[50,25,0],\"on\":\"f\""));
+    try testing.expect(has(got, "\"line\":12,\"msg\":\"divide: n must be a whole number of parts, 2..24\""));
+    try testing.expect(has(got, "\"line\":13,\"msg\":\"divide: 1 labels for 2 parts"));
+    try testing.expect(has(got, "\"line\":14,\"msg\":\"ellipse: radii must be > 0"));
+    try testing.expect(has(got, "\"line\":15,\"msg\":\"arc: range '30..30' must go from low to high"));
+    try testing.expect(has(got, "{\"op\":\"divide\",\"id\":\"_4\",\"line\":16,"));
+    try testing.expect(has(got, "\"line\":17,\"msg\":\"pt: 'c' is a circle, not axes, fig or sketch\""));
+}
+
 test "texExtent: fractions stack, matrices grow" {
     const a = texExtent("x^2");
     try testing.expect(a.w > 1.4 and a.w < 2 and a.h < 1.5);
@@ -4057,7 +4133,7 @@ test "on=FIG: data coordinates of a figure from code" {
         \\{"op":"pt","id":"_1","line":2,"par":false,"dur":0.3,"at":[0.5,0.5,0],"on":"f"}
         \\{"op":"point","line":3,"par":false,"dur":0.4,"at":[1,1,0],"on":"f"}
         \\{"op":"text","id":"t","line":4,"par":false,"dur":0.5,"at":[0,0,0],"text":"x"}
-        \\{"op":"diag","level":"error","line":5,"msg":"pt: 't' is a text, not axes or fig"}
+        \\{"op":"diag","level":"error","line":5,"msg":"pt: 't' is a text, not axes, fig or sketch"}
         \\
     );
 }

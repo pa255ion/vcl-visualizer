@@ -164,10 +164,13 @@ Every drawing op accepts: `color=C` `opacity=N` `fx=draw|fade|grow|pop|none`
 | `line` | `P P` | `width=N` `dash=bool` |
 | `arrow` | `P P` | `width=N` `dash=bool` `head=end|both` |
 | `path` | `P P…` | `width=N` `closed=bool` `smooth=bool` `dash=bool` |
-| `poly` | `P P P…` | `fill=C` `width=N` (filled polygon) |
-| `rect` | `P V` | centre, size `w,h`; `fill=C` `width=N` `radius=N` |
-| `circle` | `P N` | centre, radius; `fill=C` `width=N` |
-| `angle` | `P P P` | marks the angle at the middle point between the other two; `radius=N` `right=bool` |
+| `poly` | `P P P…` | `fill=C` `width=N` `dash=bool` (filled polygon) |
+| `rect` | `P V` | centre, size `w,h`; `fill=C` `width=N` `dash=bool` `radius=N` |
+| `circle` | `P N` | centre, radius; `fill=C` `width=N` `dash=bool` |
+| `ellipse` | `P V` | centre, radii `rx,ry`; `rot=deg` (turned counter-clockwise) `fill=C` `width=N` `dash=bool` |
+| `arc` | `P N R` | centre, radius, `from..to` in degrees (0 is right, 90 up; counter-clockwise, so `300..420` crosses 0); `head=end\|start\|both` (arrow heads, for turning) `width=N` `dash=bool`. Anchors `start`, `end` |
+| `angle` | `P P P` | marks the angle at the middle point between the other two; `radius=N` `right=bool` `width=N` `dash=bool` |
+| `divide` | `P P` | a segment split into equal parts with a tick at each division: `n=N` parts (default 2) `labels="a,b,c"` (one per part, beside it) `tick=N` (length, default 0.25) `segment=false` (ticks only) `width=N` `dash=bool`. Pins `P0`…`Pn` (`d.P1`), so other things can line up with them |
 | `text` | `P S` | `size=N` (cap height, default 0.5) `align=left|center|right` |
 | `tex` | `P S` | LaTeX; `size=N` |
 | `node` | `P S` | labelled shape for diagrams; `shape=circle|box|pill|none` `fill=C` `size=N` |
@@ -249,7 +252,7 @@ at `assets/…`.
 |---|---|---|
 | `nn` | `P S` | neural network: layer sizes `"4,6,6,3"`, layers left to right, neighbouring layers fully connected. `size=w,h` (default 2.6 per layer gap × 4) `labels="x,h,y"` (under the layers) `edges=dense\|none` `max=N` (layers bigger than N, default 8, show their first 3 and last 2 neurons around ⋮, with the size in the label) `pairs=true` (each neuron gets a small error node beside it, for predictive coding) `feedback=true` (dashed edges back from each layer to the previous one's error nodes, or neurons). Parts: `n.L1` layer 1 (`L0` is the input), `n.L1_3` its neuron 3 (1-based; `L0_196` in a collapsed layer of 196), `n.L1_3e` that neuron's error node, `n.E1` the edges into layer 1, `n.F1` the feedback edges out of layer 1. Pins: those, plus `L1_top`/`L1_bottom` above and below a layer |
 | `grid` | `P V S` | heatmap: `rows,cols` then rows×cols numbers (spaces, commas or new lines; `<<END` with one row per line reads well). `size=w,h` (default: cells up to 0.45, within 8×6) `cmap=gray\|div\|heat` (default `gray`, or `div` (blue-white-red around 0) when there are negatives) `range=R` (colour limits) `text=true` (print the numbers). Parts: `g.r2` row, `g.c3` column, `g.r2c3` cell (1-based). Pins: `r2` at a row's left end, `c3` at a column's top, `r2c3` at a cell's centre. `set g text="…"` gives it new values (same count) |
-| `sketch` | `P S` | a drawing in inline SVG (`<<END`, starting `<svg viewBox="0 0 W H">`), drawn like a pen: outlines traced in document order at an even pace, each fill fading in after its outline. `size=N` (width, default 4; the height follows the viewBox). Shapes: path, circle, ellipse, rect, line, polyline, polygon, with transforms, fill, stroke, stroke-width and opacities, inherited through `<g>`; no text, gradients, images or `<use>` (use `svg` for detailed art, and `text` or `label=` for words). Near-black becomes chalk white on the dark board; a shape with no fill or stroke is a chalk outline; `color=C` draws it all in C (fills keep their opacity), handy for variants of a kept drawing. Its length sets `dur` (about 0.3 s a shape, 1.5–8 s). Parts: each `id=` (plain names, not an anchor such as `center` or `top`), with everything inside it; a shape inside nested ids is in each part. Pins: each part's centre |
+| `sketch` | `P S` | a drawing in inline SVG (`<<END`, starting `<svg viewBox="0 0 W H">`), drawn like a pen: outlines traced in document order at an even pace, each fill fading in after its outline. `size=N` (width, default 4; the height follows the viewBox). Shapes: path, circle, ellipse, rect, line, polyline, polygon, with transforms, fill, stroke, stroke-width and opacities, inherited through `<g>`; no text, gradients, images or `<use>` (use `svg` for detailed art, and `text` or `label=` for words). Near-black becomes chalk white on the dark board; a shape with no fill or stroke is a chalk outline; `color=C` draws it all in C (fills keep their opacity), handy for variants of a kept drawing. Its length sets `dur` (about 0.3 s a shape, 1.5–8 s). Parts: each `id=` (plain names, not an anchor such as `center` or `top`), with everything inside it; a shape inside nested ids is in each part. Pins: each part's centre, and its first and last points (`f.eye_start`, `f.eye_end`). `on=f` places things in its SVG coordinates (`pt 120,80 on=f`, `arrow 6,3 120,80 on=f`), and they move with it. `stroke-dasharray` draws dashed |
 | `bits` | `P S` | bit fields: one character per bit, fields split by `\|` (`"s\|iiii\|fffffff"` is Q4.7 with a sign bit). `values="0\|0011\|0100000"` (0, 1 or x per bit; without it the pattern's letters show, dimmed) `labels="sign,integer,fraction"` (one per field, under braces) `size=N` (box width, default 0.55, within 14 overall) `index=bool` (bit numbers above, default true). Parts: `b.b0`… single bits (b0 is the least significant, on the right), `b.F1`… fields, and each label as a name (`b.fraction`). `set b text="1\|0011\|…"` changes the values |
 
 `hl`, `color` and `fade` take parts as well as names: `hl n.L1_3`, `color n.E2
@@ -288,7 +291,7 @@ library) are definitions it loads into the server.
 | `set` | `ID` | any of `pos=P rot=V scale=N color=C opacity=N text=S focus=R` |
 | `hl` | `ID…` | brief highlight pulse; `color=C`; also parts (`hl n.L1_3`) and pins: a table row `t.R2` or code line `c.L3` glows across its width, any other pin (`R1.a`) gets a ring |
 | `spin` | `ID V` | continuous rotation, degrees/second per axis; `0,0,0` stops |
-| `group` | `ID…` | needs a name; bundles entities so they move/rotate together |
+| `group` | `ID…` | needs a name; bundles entities so they move, rotate and fade together (`fade guides 0.2` dims every member: construction lines under the final ones) |
 
 ### 4.10 Questions for the learner
 
