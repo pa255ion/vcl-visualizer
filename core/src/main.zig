@@ -22,6 +22,8 @@
 //!   POST /status      tutor state ("thinking"/"idle") → {"op":"status","text":…}
 //!   POST /answer      a learner's answer to a question, a JSON object →
 //!                     broadcast as {"op":"answer",…} (not replayed)
+//!   POST /tutor       a message between the viewer's tutor panel and the
+//!                     tutor, a JSON object → broadcast as {"op":"tutor",…}
 //!   GET  /figs/KEY.svg|png|json   a `fig` rendered from its code (fig.zig):
 //!                     waits while it renders; else ROOT/figs/ (pre-rendered)
 //!   GET  /quest/status, POST /quest/connect|start|disconnect
@@ -731,11 +733,14 @@ fn route(hub: *Hub, req: *std.http.Server.Request, conn: *Conn, path: []const u8
         return true;
     }
 
-    if (method == .POST and std.mem.eql(u8, path, "/answer")) {
+    // A learner's answer (/answer), or a message between the viewer's tutor panel
+    // and the tutor (/tutor): a JSON object, broadcast with "op" set to the route.
+    const relay = std.mem.eql(u8, path, "/answer") or std.mem.eql(u8, path, "/tutor");
+    if (method == .POST and relay) {
         const reader = try req.readerExpectContinue(&conn.body_buf);
-        const body = try reader.allocRemaining(gpa, .limited(64 << 10));
+        const body = try reader.allocRemaining(gpa, .limited(if (path[1] == 't') 1 << 20 else 64 << 10));
         defer gpa.free(body);
-        const event = answerEvent(gpa, body) catch {
+        const event = opEvent(gpa, path[1..], body) catch {
             try req.respond("expected a JSON object\n", .{ .status = .bad_request, .extra_headers = &.{cors} });
             return true;
         };
@@ -863,13 +868,14 @@ fn figRoute(hub: *Hub, req: *std.http.Server.Request, name: []const u8) !bool {
 
 /// A learner's answer (a JSON object from a viewer) as one broadcast line,
 /// with "op":"answer" first and any "op" of its own dropped.
-fn answerEvent(gpa: Allocator, body: []const u8) ![]u8 {
+/// A JSON object body as {"op":OP,…its other fields}.
+fn opEvent(gpa: Allocator, op: []const u8, body: []const u8) ![]u8 {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, body, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.NotAnObject;
     var aw: Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
-    try aw.writer.writeAll("{\"op\":\"answer\"");
+    try aw.writer.print("{{\"op\":\"{s}\"", .{op});
     var it = parsed.value.object.iterator();
     while (it.next()) |kv| {
         if (std.mem.eql(u8, kv.key_ptr.*, "op")) continue;

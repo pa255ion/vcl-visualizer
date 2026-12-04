@@ -98,7 +98,7 @@ export class TextPlane {
 // ───────────── LaTeX via MathJax (SVG → canvas), loaded on first use ─────────────
 
 let mathjax;
-function loadMathJax() {
+export function loadMathJax() {
   if (mathjax) return mathjax;
   mathjax = new Promise((resolve, reject) => {
     window.MathJax = { svg: { fontCache: 'none' }, startup: { typeset: false } };

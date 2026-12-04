@@ -18,6 +18,7 @@ import { Avatar } from './avatar.js';
 import { STAGE_SCALE, setLineResolution } from './draw.js';
 import { Board } from './board.js';
 import { Transport } from './transport.js';
+import { TutorPanel } from './tutorpanel.js';
 import { Voice } from './voice.js';
 import { loadParser } from './vcl-wasm.js';
 import { Scenery, SCENES } from './scenery.js';
@@ -181,6 +182,8 @@ function onCmd(cmd) {
     avatar.hear(`You: ${cmd.text}`);
   } else if (cmd.op === 'status') {
     avatar.thinking = cmd.text === 'thinking';
+  } else if (cmd.op === 'tutor') {
+    tutorPanel.receive(cmd);
   } else if (cmd.op === 'answer') {
     // An answer (ours or another viewer's), for the tutor.
   } else {
@@ -190,6 +193,7 @@ function onCmd(cmd) {
 }
 
 let transport = null;
+const tutorPanel = new TutorPanel({ base: () => (transport?.connected ? serverUrl.replace(/^ws/, 'http').replace(/\/ws$/, '') : null), log });
 const serverUrl = params.get('server') ?? (location.protocol.startsWith('http') ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws` : null);
 const isStatic = document.documentElement.hasAttribute('data-static');
 if (serverUrl && !params.has('offline') && !isStatic) {
@@ -200,6 +204,7 @@ if (serverUrl && !params.has('offline') && !isStatic) {
     onStatus: (s) => {
       setStatus(s, s === 'live' ? 'live' : s === 'connecting' ? 'connecting…' : 'offline · local');
       $('#ask-form').hidden = s !== 'live';
+      tutorPanel.connected(s === 'live');
     },
   });
   transport.connect();

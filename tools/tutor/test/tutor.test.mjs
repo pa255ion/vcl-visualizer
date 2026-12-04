@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
@@ -65,7 +65,9 @@ test('ask → streamed lesson → failed line repaired', { skip: !existsSync(vcl
   viewer.onmessage = (e) => seen.push(JSON.parse(e.data));
   t.after(() => viewer.close());
 
-  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl'], {
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data], {
     env: { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.port}`, ANTHROPIC_API_KEY: 'test-key' },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -111,48 +113,110 @@ test('ask → streamed lesson → failed line repaired', { skip: !existsSync(vcl
   assert.deepEqual((await names()).filter((n) => !n.startsWith('_')), ['A', 'B', 'ab', 'k']);
 });
 
-test('via Claude Code: ask → streamed lesson → repair, one conversation', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+test('via Claude Code: lesson, notes, transcript, panel, summary, resume', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
   const port = 18000 + Math.floor(Math.random() * 1000);
   const base = `http://127.0.0.1:${port}`;
   const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
   t.after(() => server.kill());
   assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
 
-  const logFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'fake-claude-')), 'log.jsonl');
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const logFile = path.join(data, 'fake-claude.jsonl');
   const replies = [
-    'A right triangle has one square corner.\n```vcl\nA: pt 0,0\nB: pt 3,0\nlien A B\n```\nSee the corner?\n',
+    'A right triangle has one square corner.\n```vcl\nA: pt 0,0\nB: pt 3,0\nlien A B\n```\n```notes\n- revisit: which side is the hypotenuse\nmisconception: thinks any long side is the hypotenuse\n```\nSee the corner?\n',
     '```vcl\nab: line A B\n```\n',
+    '## Covered\n- Right triangles have a $90°$ corner.\n',
+    'Welcome back.\n',
   ];
   const env = { ...process.env, FAKE_CLAUDE_REPLIES: JSON.stringify(replies), FAKE_CLAUDE_LOG: logFile };
   delete env.ANTHROPIC_API_KEY; // the default is then Claude Code
-  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl',
-    '--claude-bin', path.join(here, 'fake-claude.mjs'), '--effort', 'low'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const start = () => {
+    const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data,
+      '--claude-bin', path.join(here, 'fake-claude.mjs'), '--effort', 'low'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    tutor.stderr.on('data', (d) => (stderr += d));
+    t.after(() => tutor.kill());
+    return tutor;
+  };
   let stderr = '';
-  tutor.stderr.on('data', (d) => (stderr += d));
-  t.after(() => tutor.kill());
+  const tutor = start();
+
+  // Watch the tutor's panel messages and what the viewer sees.
+  const seen = [];
+  const viewer = new WebSocket(base.replace('http', 'ws') + '/ws');
+  viewer.onmessage = (e) => seen.push(JSON.parse(e.data));
+  t.after(() => viewer.close());
+  const fromTutor = (kind) => seen.filter((m) => m.op === 'tutor' && m.from === 'tutor' && m.kind === kind);
+  const toTutor = (msg) => fetch(base + '/tutor', { method: 'POST', body: JSON.stringify({ from: 'viewer', ...msg }) });
   await sleep(600);
+
+  await toTutor({ cmd: 'hello' });
+  assert.ok(await until(() => fromTutor('state').some((s) => s.via === 'claude' && s.effort === 'low')), `state\n${stderr}`);
 
   await fetch(base + '/ask', { method: 'POST', body: 'What is a right triangle?' });
   const names = async () => (await (await fetch(base + '/scene')).json()).cmds.map((c) => c.id);
   assert.ok(await until(async () => (await names()).includes('ab')), `repaired line reached the scene\n${stderr}`);
   assert.deepEqual((await names()).filter((n) => !n.startsWith('_')), ['A', 'B', 'ab']);
 
-  const log = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  // One process for the whole conversation, locked down to teaching only.
-  assert.equal(log.filter((e) => e.argv).length, 1, 'a single claude process');
-  const { argv, cwd } = log[0];
-  const flag = (f) => argv[argv.indexOf(f) + 1];
-  assert.ok(argv.includes('-p'));
-  assert.equal(flag('--input-format'), 'stream-json');
-  assert.equal(flag('--tools'), '');
-  assert.equal(flag('--setting-sources'), '');
-  assert.equal(flag('--model'), 'claude-opus-5-5');
-  assert.equal(flag('--effort'), 'low');
-  assert.match(readFileSync(flag('--system-prompt-file'), 'utf8'), /VCL primer/);
-  assert.match(cwd, /vcl-tutor-/);
+  // Notes: not spoken, not drawn; sent to the panel and saved.
+  const says = seen.filter((m) => m.op === 'say').map((m) => m.text).join(' ');
+  assert.match(says, /See the corner\?/);
+  assert.doesNotMatch(says, /revisit|hypotenuse/);
+  const notes = fromTutor('note').map((m) => m.note);
+  assert.deepEqual(notes.map((n) => n.tag), ['revisit', 'misconception']);
+  assert.equal(notes[0].text, 'which side is the hypotenuse');
+  assert.equal(notes[0].about, 'What is a right triangle?');
 
-  const [first, second] = log.filter((e) => e.message).map((e) => e.message.message.content);
-  assert.equal(first[0].text, '[board] (empty)');
-  assert.equal(first.at(-1).text, 'What is a right triangle?');
-  assert.match(second[0].text, /^\[viewer\][\s\S]*lien A B/);
+  const sessionFile = () => { try { const [d] = readdirSync(path.join(data, 'sessions')); return path.join(data, 'sessions', d, 'session.json'); } catch { return null; } };
+  assert.ok(await until(() => sessionFile() && existsSync(sessionFile()) && JSON.parse(readFileSync(sessionFile(), 'utf8')).turns === 1), `saved\n${stderr}`);
+  const [dir] = readdirSync(path.join(data, 'sessions'));
+  const sdir = path.join(data, 'sessions', dir);
+  const meta = JSON.parse(readFileSync(path.join(sdir, 'session.json'), 'utf8'));
+  assert.equal(meta.title, 'What is a right triangle?');
+  assert.equal(meta.turns, 1);
+  const tr = readFileSync(path.join(sdir, 'transcript.md'), 'utf8');
+  assert.match(tr, /## \d\d:\d\d · You\n\nWhat is a right triangle\?/);
+  assert.match(tr, /· Tutor\n\nA right triangle[\s\S]*lien A B[\s\S]*See the corner\?/);
+  assert.doesNotMatch(tr, /```notes/);
+  assert.match(tr, /Tutor \(redrawn\)[\s\S]*ab: line A B/);
+  assert.match(readFileSync(path.join(sdir, 'notes.md'), 'utf8'), /\*\*misconception:\*\* thinks any long side/);
+
+  // Study notes on request: silent (nothing spoken), saved, sent as a doc.
+  const saysBefore = seen.filter((m) => m.op === 'say').length;
+  await toTutor({ cmd: 'summary' });
+  assert.ok(await until(() => fromTutor('doc').some((d) => d.what === 'summary')), `summary\n${stderr}`);
+  assert.match(fromTutor('doc').find((d) => d.what === 'summary').text, /## Covered/);
+  assert.match(readFileSync(path.join(sdir, 'summary.md'), 'utf8'), /# Study notes: What is a right triangle\?/);
+  assert.equal(seen.filter((m) => m.op === 'say').length, saysBefore);
+
+  await toTutor({ cmd: 'get', what: 'transcript' });
+  assert.ok(await until(() => fromTutor('doc').some((d) => d.what === 'transcript' && /What is a right triangle/.test(d.text))));
+
+  // A restarted tutor resumes the session: same id, `--resume`, its notes back.
+  tutor.kill();
+  await sleep(300);
+  start();
+  await sleep(600);
+  await toTutor({ cmd: 'sessions' });
+  assert.ok(await until(() => fromTutor('sessions').some((m) => m.list.length === 1)));
+  const id = fromTutor('sessions').at(-1).list[0].id;
+  assert.equal(id, meta.id);
+  await toTutor({ cmd: 'resume', id });
+  assert.ok(await until(() => fromTutor('state').some((s) => s.session.id === id && s.notes.length === 2)), `resumed\n${stderr}`);
+  await fetch(base + '/ask', { method: 'POST', body: 'Again?' });
+  assert.ok(await until(() => seen.some((m) => m.op === 'say' && m.text === 'Welcome back.')), `answered after resume\n${stderr}`);
+
+  const runs = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.argv);
+  const flag = (argv, f) => argv[argv.indexOf(f) + 1];
+  const first = runs[0].argv;
+  assert.ok(first.includes('-p'));
+  assert.equal(flag(first, '--input-format'), 'stream-json');
+  assert.equal(flag(first, '--tools'), '');
+  assert.equal(flag(first, '--setting-sources'), '');
+  assert.equal(flag(first, '--model'), 'claude-opus-5-5');
+  assert.equal(flag(first, '--effort'), 'low');
+  assert.equal(flag(first, '--session-id'), id);
+  assert.match(readFileSync(flag(first, '--system-prompt-file'), 'utf8'), /```notes[\s\S]*VCL primer/);
+  assert.equal(runs[0].cwd, path.join(data, 'work'));
+  assert.equal(flag(runs.at(-1).argv, '--resume'), id, 'the resumed session continues in Claude Code');
 });

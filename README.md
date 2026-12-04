@@ -124,18 +124,45 @@ streams straight into the scene: prose becomes speech and subtitles, and
 ```` ```vcl ```` blocks draw as they arrive.
 
 ```sh
+tools/live.sh                          # server + tutor together; Ctrl-C stops both
+tools/live.sh --effort low --resume last --host 0.0.0.0   # options pass through to the tutor
+```
+
+or by hand:
+
+```sh
 nix develop
 (cd tools/tutor && npm install)        # official Anthropic SDK
 zig-out/bin/vcl serve &                # if it isn't already running
 node tools/tutor/tutor.mjs             # --effort low for snappier replies; --model …
 ```
 
+* **Tutor panel:** the viewer's **Tutor** button shows the session, the notes
+  the teacher keeps while teaching, and buttons for study notes, the transcript,
+  earlier sessions (resume one, with its memory), a new session, and the model
+  and effort. The tutor's terminal has the same as commands (`/help`).
+* **Sessions:** every conversation is saved as you go under
+  `~/.local/share/vcl/tutor/sessions/<date>-<id>/` (`--data DIR` moves it):
+  * `transcript.md`: your questions and answers, and the teacher's replies
+    (prose and ```` ```vcl ```` blocks).
+  * `notes.md`: what the teacher noted while teaching, tagged `revisit`,
+    `misconception`, `next` or `solid`. It writes these in ```` ```notes ````
+    fences, which are neither spoken nor drawn.
+  * `summary.md`: study notes written on request (**Write study notes**, or
+    `/notes`): covered, revisit (with a question to test it), misconceptions,
+    next.
+  * `session.json`, and `messages.json` for API sessions.
+
+  Resume with the panel, `/resume`, or `--resume ID|last`. Through Claude Code
+  a session is also a Claude Code session with the same id:
+  `cd ~/.local/share/vcl/tutor/work && claude --resume ID` opens it there.
+
 * **Two ways in** (`--via`):
   * `--via claude`, the default without `ANTHROPIC_API_KEY`: your local Claude
     Code (`claude -p`), logged in with your Claude plan, so no API key; usage
     counts against the plan's limits. One `claude` process holds the whole
     conversation. It runs with no tools, settings, hooks, MCP servers or skills,
-    from an empty directory, with the teaching prompt as its whole system prompt.
+    from its own directory, with the teaching prompt as its whole system prompt.
     For your own use only: a tool you give to others should use the API.
   * `--via api`, the default when `ANTHROPIC_API_KEY` is set (or after
     `ant auth login`): the Messages API, billed per token.

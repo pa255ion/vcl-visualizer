@@ -4,18 +4,26 @@
 //   learner question (viewer Ask box, voice, or this terminal) ──POST /ask──▶ server
 //   server ──{"op":"ask"}──▶ tutor ──▶ Claude (streaming) ──text deltas──▶ server (mixed mode)
 //   server ──diagnostics──▶ tutor ──▶ one automatic repair turn for lines that failed
+//   viewer's Tutor panel ◀──POST /tutor, {"op":"tutor"}──▶ tutor (sessions, notes, settings)
 //
 //   node tools/tutor/tutor.mjs [--server http://127.0.0.1:8080] [--model claude-opus-5-5]
 //                              [--effort low|medium|high|xhigh|max] [--via api|claude]
+//                              [--data DIR] [--resume ID|last]
 //
 // Two ways to reach Claude:
 //   --via api     the Messages API; credentials from ANTHROPIC_API_KEY or an `ant auth login` profile
 //   --via claude  your local Claude Code (`claude -p`, logged in with your Claude plan; no API key)
 // The default is api when ANTHROPIC_API_KEY is set, else claude.
-// Type a question at the prompt, or use the viewer's Ask box.
+//
+// Every conversation is a session, saved under DIR/sessions/<date>-<id>/ (DIR defaults to
+// ~/.local/share/vcl/tutor): session.json, transcript.md (questions, answers and replies),
+// notes.md (what the teacher noted while teaching: things to revisit, misconceptions, …)
+// and summary.md (study notes written on request). Sessions can be resumed with their memory.
+// Type a question at the prompt (or /help), or use the viewer's Ask box and Tutor panel.
 import Anthropic from '@anthropic-ai/sdk';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -25,13 +33,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
 const SERVER = opt('--server', 'http://127.0.0.1:8080').replace(/\/$/, '');
-const MODEL = opt('--model', 'claude-opus-5-5');
-const EFFORT = opt('--effort', 'medium');
 const VIA = opt('--via', process.env.ANTHROPIC_API_KEY ? 'api' : 'claude');
 const CLAUDE_BIN = opt('--claude-bin', process.env.VCL_CLAUDE_BIN || 'claude');
+const DATA = path.resolve(opt('--data', path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'vcl/tutor')));
 const INTERACTIVE = process.stdin.isTTY && !argv.includes('--no-repl');
 if (VIA !== 'api' && VIA !== 'claude') { console.error(`--via must be api or claude, not ${VIA}`); process.exit(2); }
 const WS = SERVER.replace(/^http/, 'ws') + '/ws';
+const settings = { model: opt('--model', 'claude-opus-5-5'), effort: opt('--effort', 'medium') };
+const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const PERSONA = `You are a patient, friendly teacher. The learner sees you as a small robot standing beside a board in a shared 3D space (often in VR). Everything you write outside \`\`\`vcl fences is spoken aloud and shown as subtitles; everything inside fences is drawn on the board as it arrives.
 
@@ -42,17 +52,109 @@ How to teach here:
 - Build on what is already on the board. \`clear\` when you change topic.
 - A user message may begin with a [board] line listing the names currently on the board. Only those exist.
 - An [assets] line lists files you can show with \`svg\` or \`model\` (use the paths as given).
-- A [viewer] message lists VCL lines that failed. Reply with only a \`\`\`vcl fence that redoes them correctly, with no prose.`;
+- A [viewer] message lists VCL lines that failed. Reply with only a \`\`\`vcl fence that redoes them correctly, with no prose.
+
+Keeping the learner's study notes:
+- When you notice something worth coming back to, add a \`\`\`notes fence (anywhere in a reply, usually at the end) with one short line per item, each starting with a tag: \`revisit:\` (shaky or half-understood; say what to practise), \`misconception:\` (what they believed and what is true), \`next:\` (a topic they want or should meet next), \`solid:\` (clearly mastered). A notes fence is neither spoken nor drawn; it is saved to their notes for later review.
+- Note what the learner's questions and answers reveal, not what you taught. Most replies need no note; a wrong or unsure answer usually does.
+- A [study notes] message asks for the full write-up of the session so far. Reply with Markdown only (headings, lists, $…$ maths are fine there): it is saved to a file, not spoken or drawn.`;
 
 const PRIMER = readFileSync(path.join(here, '../../docs/PRIMER.md'), 'utf8');
 // How to teach so it is remembered (retrieval, spacing, prediction, …), after how to draw.
 const DESIGN = readFileSync(path.join(here, '../../docs/LESSON-DESIGN.md'), 'utf8');
 const SYSTEM = `${PERSONA}\n\n${PRIMER}\n\n${DESIGN}`;
 
-const client = VIA === 'api' ? new Anthropic() : null;
-const messages = []; // append-only conversation history (Anthropic.Beta.BetaMessageParam[]); api only
+const SUMMARY_PROMPT = `[study notes] Write the learner's study notes for this session so far, in Markdown, for them to read later. Sections:
+## Covered: the key ideas and results, briefly, with formulas in $…$.
+## Revisit: what to come back to, why, and one question to test it with.
+## Misconceptions: what they believed, and what is true.
+## Next: what to learn next, in order.
+Draw on the notes you kept and the answers they gave. Leave out a section that would be empty.`;
 
+const client = VIA === 'api' ? new Anthropic() : null;
 const log = (...a) => console.error('[tutor]', ...a);
+
+// ───────────── sessions ─────────────
+// A session is a conversation with its files. Its directory is made on the first
+// question, so starting (or restarting) the tutor leaves no empty sessions behind.
+
+const SESSIONS = path.join(DATA, 'sessions');
+let session = null;
+
+function newSession() {
+  const id = randomUUID();
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  session = {
+    id, title: '', started: now.toISOString(), updated: now.toISOString(), turns: 0, via: VIA,
+    dir: path.join(SESSIONS, `${stamp}-${id.slice(0, 8)}`),
+    started_claude: false, // a claude session with this id exists (to --resume, not --session-id)
+    notes: [], messages: [], // messages: the API conversation (api only)
+  };
+  return session;
+}
+
+function sessionDirs() {
+  if (!existsSync(SESSIONS)) return [];
+  return readdirSync(SESSIONS).filter((d) => existsSync(path.join(SESSIONS, d, 'session.json'))).sort().reverse();
+}
+
+function loadSession(ref) {
+  const dirs = sessionDirs();
+  const d = ref === 'last' ? dirs[0] : dirs.find((x) => x.endsWith(ref.slice(0, 8)) || x === ref);
+  if (!d) return null;
+  const dir = path.join(SESSIONS, d);
+  const meta = JSON.parse(readFileSync(path.join(dir, 'session.json'), 'utf8'));
+  const read = (f, def) => { try { return JSON.parse(readFileSync(path.join(dir, f), 'utf8')); } catch { return def; } };
+  return { ...meta, dir, notes: read('notes.json', []), messages: read('messages.json', []) };
+}
+
+function listSessions() {
+  return sessionDirs().slice(0, 50).map((d) => {
+    try {
+      const m = JSON.parse(readFileSync(path.join(SESSIONS, d, 'session.json'), 'utf8'));
+      return { id: m.id, title: m.title, started: m.started, updated: m.updated, turns: m.turns, via: m.via, notes: m.note_count ?? 0 };
+    } catch { return null; }
+  }).filter(Boolean);
+}
+
+const file = (name) => path.join(session.dir, name);
+function saveSession() {
+  if (!session.title) return; // nothing asked yet
+  mkdirSync(session.dir, { recursive: true });
+  session.updated = new Date().toISOString();
+  const { dir, notes, messages, ...meta } = session;
+  writeFileSync(file('session.json'), JSON.stringify({ ...meta, note_count: notes.length, model: settings.model, effort: settings.effort }, null, 2));
+  writeFileSync(file('notes.json'), JSON.stringify(notes));
+  if (VIA === 'api' || messages.length) writeFileSync(file('messages.json'), JSON.stringify(messages));
+}
+
+const hhmm = () => new Date().toTimeString().slice(0, 5);
+function transcript(heading, body) {
+  if (!session.title) return;
+  mkdirSync(session.dir, { recursive: true });
+  if (!existsSync(file('transcript.md'))) {
+    appendFileSync(file('transcript.md'), `# ${session.title}\n\nStarted ${new Date(session.started).toLocaleString()} · session ${session.id}\n`);
+  }
+  appendFileSync(file('transcript.md'), `\n## ${hhmm()} · ${heading}\n\n${body.trim()}\n`);
+}
+
+const NOTE_TAGS = ['revisit', 'misconception', 'next', 'solid'];
+function addNote(line, about) {
+  let text = line.replace(/^\s*[-*]\s*/, '').trim();
+  if (!text) return;
+  const m = /^(\w+)\s*:\s*/.exec(text);
+  const tag = m && NOTE_TAGS.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : 'note';
+  if (tag !== 'note') text = text.slice(m[0].length);
+  const note = { tag, text, about, at: new Date().toISOString() };
+  session.notes.push(note);
+  mkdirSync(session.dir, { recursive: true });
+  if (!existsSync(file('notes.md'))) appendFileSync(file('notes.md'), `# Notes: ${session.title}\n\n`);
+  appendFileSync(file('notes.md'), `- **${tag}:** ${text}${about ? `  \n  _while on: ${about}_` : ''}\n`);
+  tell({ kind: 'note', note });
+  log(`note (${tag}): ${text}`);
+}
 
 // ───────────── server links ─────────────
 
@@ -76,6 +178,18 @@ function link(url, { onMessage = () => {}, onOpen = () => {} } = {}) {
 
 async function post(route, body) {
   try { await fetch(SERVER + route, { method: 'POST', body }); } catch (e) { log(`POST ${route} failed: ${e.message}`); }
+}
+
+/** A message to the viewers' Tutor panels. */
+function tell(msg) { post('/tutor', JSON.stringify({ from: 'tutor', ...msg })); }
+
+function state() {
+  return {
+    kind: 'state', via: VIA, model: settings.model, effort: settings.effort, models: MODELS, efforts: EFFORTS,
+    busy, data: DATA,
+    session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null },
+    notes: session.notes,
+  };
 }
 
 /** Files the teacher can show (the server's assets directory). */
@@ -138,17 +252,55 @@ function endText() {
   if (inFence) emit('```\n');
 }
 
+/** Splits a streamed reply: ```notes fences go to the notes, everything else to `out`.
+ *  A line that might open a notes fence is held back until it is known not to. */
+function replyFilter(out, onNote) {
+  const OPEN = '```notes';
+  let held = '', holding = false, inNotes = false, lineStart = true;
+  const couldOpen = (s) => { const t = s.trimStart(); return OPEN.startsWith(t) || /^```notes[ \t\r]*$/.test(t); };
+  return {
+    push(text) {
+      for (const c of text) {
+        if (inNotes) {
+          if (c !== '\n') { held += c; continue; }
+          const line = held.trim(); held = '';
+          if (line.startsWith('```')) { inNotes = false; lineStart = true; } else if (line) onNote(line);
+          continue;
+        }
+        if (holding) {
+          held += c;
+          if (c === '\n') {
+            if (held.trim() === OPEN) inNotes = true; else out(held);
+            held = ''; holding = false; lineStart = true;
+          } else if (!couldOpen(held)) { out(held); held = ''; holding = false; lineStart = false; }
+          continue;
+        }
+        if (lineStart && (c === '`' || c === ' ')) { holding = true; held = c; continue; }
+        out(c);
+        lineStart = c === '\n';
+      }
+    },
+    end() {
+      if (inNotes && held.trim() && !held.trim().startsWith('```')) onNote(held.trim());
+      else if (holding) out(held);
+      held = ''; holding = inNotes = false; lineStart = true;
+    },
+  };
+}
+
 // Listener link: questions from any viewer (or from our own terminal via POST /ask),
-// and the learner's answers to the questions we asked.
+// the learner's answers to the questions we asked, and the Tutor panel's requests.
 const askedQuestions = new Set();
 link(WS, {
+  onOpen: () => tell(state()),
   onMessage: (m) => {
-    if (m.op === 'ask') enqueue(m.text);
-    if (m.op === 'answer' && askedQuestions.has(m.q)) enqueue(describeAnswer(m));
+    if (m.op === 'ask') enqueue({ kind: 'ask', text: m.text });
+    if (m.op === 'answer' && askedQuestions.has(m.q)) enqueue({ kind: 'answer', text: describeAnswer(m) });
+    if (m.op === 'tutor' && m.from === 'viewer') panel(m);
   },
 });
 
-/** An answer event as a note to the model. */
+/** An answer event as a sentence (for the transcript, and the model). */
 function describeAnswer(a) {
   const pick = (ns, names) => (ns ?? []).map((n) => `"${names?.[n - 1] ?? n}"`).join(' and ');
   let what;
@@ -162,38 +314,142 @@ function describeAnswer(a) {
     a.confidence ? `they said they were ${{ guess: 'guessing', fairly: 'fairly sure', sure: 'sure' }[a.confidence]}` : '',
     a.from ? `it reviewed lesson ${a.from}` : '',
   ].filter(Boolean).join('; ');
-  return `[answer] To your ${a.kind} "${a.q}", the learner ${what}${notes ? ` (${notes})` : ''}. React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.`;
+  return `To your ${a.kind} "${a.q}", the learner ${what}${notes ? ` (${notes})` : ''}.`;
+}
+
+// ───────────── the Tutor panel (and terminal commands) ─────────────
+
+function panel(m) {
+  switch (m.cmd) {
+    case 'hello': tell(state()); break;
+    case 'sessions': tell({ kind: 'sessions', list: listSessions(), current: session.id }); break;
+    case 'get': sendDoc(m.what); break;
+    case 'new': enqueue({ kind: 'control', run: () => startNew() }); break;
+    case 'resume': enqueue({ kind: 'control', run: () => resume(m.id) }); break;
+    case 'summary': enqueue({ kind: 'summary' }); break;
+    case 'set': enqueue({ kind: 'control', run: () => applySettings(m) }); break;
+    default: log(`unknown panel request: ${JSON.stringify(m.cmd)}`);
+  }
+}
+
+function sendDoc(what) {
+  const name = { transcript: 'transcript.md', notes: 'notes.md', summary: 'summary.md' }[what];
+  if (!name) return;
+  let text = '';
+  try { text = readFileSync(file(name), 'utf8'); } catch { /* not written yet */ }
+  tell({ kind: 'doc', what, title: session.title, path: session.title ? file(name) : null, text });
+}
+
+function startNew() {
+  stopClaude();
+  newSession();
+  log('new session');
+  tell(state());
+}
+
+function resume(ref) {
+  const s = loadSession(ref);
+  if (!s) { tell({ kind: 'error', text: `no session ${ref}` }); log(`no session ${ref}`); return; }
+  stopClaude();
+  if (s.via !== VIA) log(`note: session ${s.id.slice(0, 8)} was held ${s.via === 'api' ? 'through the API' : 'in Claude Code'}; resuming it ${VIA === 'api' ? 'through the API' : 'in Claude Code'} starts its memory afresh (its files continue)`);
+  if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; }
+  session = s;
+  log(`resumed "${s.title}" (${s.turns} turns, ${s.notes.length} notes)`);
+  tell(state());
+}
+
+function applySettings(m) {
+  const changed = [];
+  if (m.model && MODELS.includes(m.model) && m.model !== settings.model) { settings.model = m.model; changed.push(`model ${m.model}`); }
+  if (m.effort && EFFORTS.includes(m.effort) && m.effort !== settings.effort) { settings.effort = m.effort; changed.push(`effort ${m.effort}`); }
+  if (changed.length) {
+    stopClaude(); // the next turn restarts it with the new settings, resuming the conversation
+    log(changed.join(', '));
+    saveSession();
+  }
+  tell(state());
 }
 
 // ───────────── turns ─────────────
 
 const queue = [];
 let busy = false;
-function enqueue(text) {
-  queue.push(text);
+function enqueue(item) {
+  queue.push(item);
   if (!busy) pump();
 }
 async function pump() {
   busy = true;
+  tell(state());
   while (queue.length) {
-    const q = queue.shift();
-    if (INTERACTIVE) process.stdout.write(`\n\x1b[2mlearner:\x1b[0m ${q}\n`);
-    const names = await boardNames();
-    const content = [];
-    if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
-    const files = await assetFiles();
-    if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
-    content.push({ type: 'text', text: q });
-    const errors = await turn(content);
-    if (errors.length) {
-      log(`repairing ${errors.length} line(s)`);
-      const list = errors.map((e) => `${e.text}\n  → ${e.msg}`).join('\n');
-      await turn(`[viewer] These lines failed and were skipped:\n${list}\nReply with only a \`\`\`vcl fence that redoes them correctly.`);
+    const item = queue.shift();
+    try {
+      if (item.kind === 'control') { item.run(); continue; }
+      if (item.kind === 'summary') { await summarize(); continue; }
+      const q = item.text;
+      if (INTERACTIVE) process.stdout.write(`\n\x1b[2m${item.kind === 'ask' ? 'learner' : 'answer'}:\x1b[0m ${q}\n`);
+      if (!session.title) session.title = item.kind === 'ask' ? (q.length > 70 ? `${q.slice(0, 67)}…` : q) : 'Untitled';
+      transcript(item.kind === 'ask' ? 'You' : 'Your answer', item.kind === 'ask' ? q : `_${q}_`);
+      const content = [];
+      const names = await boardNames();
+      if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
+      const files = await assetFiles();
+      if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
+      content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.` });
+      const about = item.kind === 'ask' ? q : session.title;
+      const { text, errors } = await turn(content, { about });
+      if (text.trim()) transcript('Tutor', text);
+      if (errors.length) {
+        log(`repairing ${errors.length} line(s)`);
+        const list = errors.map((e) => `${e.text}\n  → ${e.msg}`).join('\n');
+        const fix = await turn(`[viewer] These lines failed and were skipped:\n${list}\nReply with only a \`\`\`vcl fence that redoes them correctly.`, { about });
+        if (fix.text.trim()) transcript('Tutor (redrawn)', fix.text);
+      }
+      session.turns++;
+      saveSession();
+    } catch (e) {
+      log(`error: ${e.stack ?? e.message}`);
     }
   }
   busy = false;
+  tell(state());
   if (INTERACTIVE) rl?.prompt();
 }
+
+async function summarize() {
+  if (!session.title) { tell({ kind: 'error', text: 'Nothing to summarize yet: ask something first.' }); return; }
+  log('writing study notes…');
+  const { text } = await turn(SUMMARY_PROMPT, { silent: true });
+  if (!text.trim()) { tell({ kind: 'error', text: "Couldn't write the study notes; try again." }); return; }
+  mkdirSync(session.dir, { recursive: true });
+  // Claude's own top heading, if it wrote one, names the notes better than the first question.
+  let body = text.trim(), heading = `Study notes: ${session.title}`;
+  const h1 = /^# +(.+)\n+/.exec(body);
+  if (h1) { heading = h1[1].trim(); body = body.slice(h1[0].length); }
+  const turns = `${session.turns} ${session.turns === 1 ? 'turn' : 'turns'}`;
+  writeFileSync(file('summary.md'), `# ${heading}\n\n_${new Date().toLocaleString()} · after ${turns} · session ${session.id}_\n\n${body}\n`);
+  saveSession();
+  log(`study notes saved: ${file('summary.md')}`);
+  sendDoc('summary');
+}
+
+/** One exchange. Spoken/drawn text streams to the server (unless `silent`); notes
+ *  fences go to the notes. Returns the reply's visible text and the failed lines. */
+async function turn(userContent, { silent = false, about = '' } = {}) {
+  turnErrors = [];
+  await post('/status', 'thinking');
+  let text = '';
+  const filter = replyFilter((s) => { text += s; emit(s); if (INTERACTIVE) process.stdout.write(s); }, (n) => addNote(n, about));
+  const onText = silent ? (s) => { text += s; } : (s) => filter.push(s);
+  const ok = await (VIA === 'api' ? apiTurn : claudeTurn)(userContent, onText);
+  if (!silent) { filter.end(); endText(); }
+  if (!ok && !silent) emit("Sorry, I lost my train of thought. Could you ask that again?\n");
+  await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
+  await post('/status', 'idle');
+  return { text, errors: silent ? [] : turnErrors };
+}
+
+// ───────────── via the API ─────────────
 
 /** Assistant content as it may be sent back: after a mid-output fallback, drop the
  *  declined attempt's non-text blocks that precede the last fallback marker. */
@@ -203,41 +459,36 @@ function echoable(content) {
   return content.filter((b, i) => i > last || b.type === 'text');
 }
 
-async function apiTurn(userContent) {
+async function apiTurn(userContent, onText) {
+  const messages = session.messages; // append-only conversation history
   messages.push({ role: 'user', content: userContent });
-  turnErrors = [];
-  await post('/status', 'thinking');
   try {
     const stream = client.beta.messages.stream({
-      model: MODEL,
+      model: settings.model,
       max_tokens: 32000,
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default', // on a safety-classifier decline, retry on Anthropic's recommended model
       cache_control: { type: 'ephemeral' },
       system: SYSTEM,
-      output_config: { effort: EFFORT },
+      output_config: { effort: settings.effort },
       messages,
     });
-    stream.on('text', (delta) => {
-      emit(delta);
-      if (INTERACTIVE) process.stdout.write(delta);
-    });
+    stream.on('text', onText);
     const msg = await stream.finalMessage();
-    endText();
     if (msg.content.length) messages.push({ role: 'assistant', content: echoable(msg.content) });
     // (An empty refusal leaves the user turn unanswered; the next one merges with it.)
     if (msg.stop_reason === 'refusal') {
       log(`declined (${msg.stop_details?.category ?? 'no category'})`);
-      emit("I'm sorry, I can't help with that one. Could we try a different question?\n");
+      onText("I'm sorry, I can't help with that one. Could we try a different question?\n");
     } else if (msg.stop_reason === 'max_tokens') {
       log('reply hit max_tokens and was cut off');
     }
     const u = msg.usage;
     log(`${msg.model}: ${u.input_tokens} in (+${u.cache_read_input_tokens ?? 0} cached), ${u.output_tokens} out`);
+    return true;
   } catch (err) {
-    endText();
     if (err instanceof Anthropic.AuthenticationError) {
-      log('no valid API credentials: run `ant auth login` or set ANTHROPIC_API_KEY');
+      log('no valid API credentials: run `ant auth login` or set ANTHROPIC_API_KEY (or use --via claude)');
     } else if (err instanceof Anthropic.RateLimitError) {
       log('rate limited; try again shortly');
     } else if (err instanceof Anthropic.APIError) {
@@ -245,35 +496,43 @@ async function apiTurn(userContent) {
     } else {
       log(`error: ${err.message}`);
     }
-    emit("Sorry, I lost my train of thought. Could you ask that again?\n");
     messages.pop(); // nothing was answered; keep the history valid for the next turn
+    return false;
   }
-  await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
-  await post('/status', 'idle');
-  return turnErrors;
 }
 
 // ───────────── via Claude Code ─────────────
 // One long-lived `claude -p` process holds the conversation: each turn is a user
 // message on its stdin (stream-json), its reply streams back as text deltas, and a
 // `result` event ends the turn. No tools, no settings, hooks, MCP servers or skills:
-// it only teaches. It runs in an empty directory so no CLAUDE.md is picked up.
+// it only teaches. It runs in DIR/work (no CLAUDE.md there), and each session is a
+// Claude Code session with the same id: `claude --resume ID` from DIR/work opens it.
 
-let cc = null; // { proc, onEvent }
-const ccDir = VIA === 'claude' ? mkdtempSync(path.join(os.tmpdir(), 'vcl-tutor-')) : null;
-if (ccDir) {
-  writeFileSync(path.join(ccDir, 'system.md'), SYSTEM);
-  process.on('exit', () => { cc?.proc.kill(); rmSync(ccDir, { recursive: true, force: true }); });
+const WORK = path.join(DATA, 'work');
+let cc = null; // { proc, onEvent, stderr }
+if (VIA === 'claude') {
+  mkdirSync(WORK, { recursive: true });
+  writeFileSync(path.join(WORK, 'system.md'), SYSTEM);
+  process.on('exit', () => cc?.proc.kill());
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
+}
+
+function stopClaude() {
+  if (!cc) return;
+  const p = cc;
+  cc = null;
+  p.onEvent = () => {};
+  p.proc.kill();
 }
 
 function claudeProcess() {
   if (cc) return cc;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--include-partial-messages', '--verbose', '--tools', '', '--setting-sources', '',
-    '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
-    '--model', MODEL, '--effort', EFFORT, '--system-prompt-file', path.join(ccDir, 'system.md')];
-  const proc = spawn(CLAUDE_BIN, args, { cwd: ccDir, stdio: ['pipe', 'pipe', 'pipe'] });
+    '--strict-mcp-config', '--disable-slash-commands',
+    '--model', settings.model, '--effort', settings.effort, '--system-prompt-file', path.join(WORK, 'system.md'),
+    ...(session.started_claude ? ['--resume', session.id] : ['--session-id', session.id])];
+  const proc = spawn(CLAUDE_BIN, args, { cwd: WORK, stdio: ['pipe', 'pipe', 'pipe'] });
   const me = { proc, onEvent: () => {}, stderr: '' };
   let buf = '';
   proc.stdout.on('data', (d) => {
@@ -287,64 +546,77 @@ function claudeProcess() {
     }
   });
   proc.stderr.on('data', (d) => { me.stderr = (me.stderr + d).slice(-2000); });
+  proc.stdin.on('error', () => {});
   proc.on('error', (e) => { log(`couldn't start ${CLAUDE_BIN}: ${e.message}`); });
   proc.on('close', (code) => {
-    if (cc === me) cc = null;
-    log(`claude exited (${code})${me.stderr.trim() ? `: ${me.stderr.trim()}` : ''}; the next question starts a fresh conversation`);
+    if (cc !== me) return; // stopped on purpose
+    cc = null;
+    log(`claude exited (${code})${me.stderr.trim() ? `: ${me.stderr.trim()}` : ''}`);
     me.onEvent({ type: 'closed' });
   });
-  log(`started Claude Code (${CLAUDE_BIN}); the conversation lasts until the tutor stops`);
+  log(`Claude Code: ${session.started_claude ? 'resuming' : 'new'} session ${session.id} (${settings.model}, effort ${settings.effort})`);
   return (cc = me);
 }
 
-async function claudeTurn(userContent) {
-  turnErrors = [];
-  await post('/status', 'thinking');
+async function claudeTurn(userContent, onText) {
   const content = typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
   const p = claudeProcess();
   const done = new Promise((resolve) => {
     p.onEvent = (ev) => {
-      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
-        emit(ev.event.delta.text);
-        if (INTERACTIVE) process.stdout.write(ev.event.delta.text);
-      } else if (ev.type === 'result') {
-        resolve(ev);
-      } else if (ev.type === 'closed') {
-        resolve(null);
-      }
+      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') onText(ev.event.delta.text);
+      else if (ev.type === 'result') resolve(ev);
+      else if (ev.type === 'closed') resolve(null);
     };
   });
   p.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
   const res = await done;
   p.onEvent = () => {};
-  endText();
   if (!res || res.is_error) {
     log(`turn failed: ${res ? (res.result ?? res.subtype) : 'claude exited'}`);
-    emit("Sorry, I lost my train of thought. Could you ask that again?\n");
-  } else {
-    const u = res.usage ?? {};
-    log(`claude code: ${u.input_tokens ?? 0} in (+${u.cache_read_input_tokens ?? 0} cached), ${u.output_tokens ?? 0} out, ${((res.duration_ms ?? 0) / 1000).toFixed(1)} s`);
-    if (res.stop_reason === 'refusal') log('declined');
-    if (res.stop_reason === 'max_tokens') log('reply hit max_tokens and was cut off');
+    return false;
   }
-  await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
-  await post('/status', 'idle');
-  return turnErrors;
+  session.started_claude = true;
+  const u = res.usage ?? {};
+  log(`claude code: ${u.input_tokens ?? 0} in (+${u.cache_read_input_tokens ?? 0} cached), ${u.output_tokens ?? 0} out, ${((res.duration_ms ?? 0) / 1000).toFixed(1)} s`);
+  if (res.stop_reason === 'refusal') log('declined');
+  if (res.stop_reason === 'max_tokens') log('reply hit max_tokens and was cut off');
+  return true;
 }
 
-const turn = VIA === 'api' ? apiTurn : claudeTurn;
+// ───────────── start ─────────────
 
-// ───────────── terminal ─────────────
+const ref = opt('--resume', null);
+newSession();
+if (ref) {
+  const s = loadSession(ref);
+  if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; } log(`resumed "${s.title}"`); }
+  else log(`no session ${ref}; starting a new one`);
+}
+log(`${settings.model} (effort ${settings.effort}) via ${VIA === 'api' ? 'the API' : 'Claude Code'}, server ${SERVER}; sessions in ${SESSIONS}`);
+if (VIA === 'claude') claudeProcess(); // start now: the first reply comes sooner
 
 let rl = null;
-log(`model ${MODEL} (effort ${EFFORT}) via ${VIA === 'api' ? 'the API' : 'Claude Code'}, server ${SERVER}`);
-if (VIA === 'claude') claudeProcess(); // start now: the first reply comes sooner
+const HELP = `/new  start a new session        /sessions  list saved sessions      /resume N|ID|last
+/notes  write study notes (summary.md)   /files  where this session's files are
+/model NAME   /effort low|medium|high|xhigh|max      anything else is a question`;
 if (INTERACTIVE) {
   rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: '\nask> ' });
   rl.prompt();
   rl.on('line', (line) => {
     const q = line.trim();
-    if (q) post('/ask', q); else rl.prompt();
+    const [cmd, arg] = q.split(/\s+/, 2);
+    if (!q) return rl.prompt();
+    if (!cmd.startsWith('/')) return post('/ask', q);
+    if (cmd === '/help') console.log(HELP);
+    else if (cmd === '/new') panel({ cmd: 'new' });
+    else if (cmd === '/sessions') listSessions().forEach((s, i) => console.log(`${String(i + 1).padStart(3)}  ${s.started.slice(0, 16).replace('T', ' ')}  ${s.id.slice(0, 8)}  ${s.title}  (${s.turns} turns, ${s.notes} notes)`));
+    else if (cmd === '/resume' && arg) panel({ cmd: 'resume', id: /^\d+$/.test(arg) ? listSessions()[Number(arg) - 1]?.id ?? arg : arg });
+    else if (cmd === '/notes') panel({ cmd: 'summary' });
+    else if (cmd === '/files') console.log(session.title ? session.dir : '(nothing saved yet: ask something first)');
+    else if (cmd === '/model' && arg) panel({ cmd: 'set', model: MODELS.find((m) => m.includes(arg)) ?? arg });
+    else if (cmd === '/effort' && arg) panel({ cmd: 'set', effort: arg });
+    else console.log(HELP);
+    rl.prompt();
   });
   rl.on('close', () => process.exit(0));
 }

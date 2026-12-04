@@ -163,3 +163,60 @@ body.editing #log { right: auto; }
   #status { display: none; }
   #headset { display: none; }
 }
+
+/* ── tutor panel ── */
+.pop.wide { width: min(380px, calc(100vw - 28px)); max-height: calc(100vh - 70px); overflow: auto; }
+.muted { color: var(--muted); }
+.pop p { margin: 6px 0; font-size: 13px; }
+.pop code, pre.cmd { font: 12px ui-monospace, "JetBrains Mono", monospace; }
+pre.cmd { background: #0b1018; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; user-select: all; }
+#tutor-btn.off { opacity: .6; }
+#tutor-btn.ping { border-color: var(--accent2); box-shadow: 0 0 0 3px #b58cff33; }
+.t-session { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
+.t-session strong { display: block; font-size: 14px; overflow-wrap: anywhere; }
+.t-session small { display: block; font-size: 12px; margin-top: 2px; }
+.t-buttons { display: flex; gap: 6px; flex: none; }
+.t-buttons button { padding: 4px 10px; font-size: 12px; }
+.path { display: block; font-size: 11px; margin-top: 6px; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
+.path[hidden] { display: none; }
+.t-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); }
+.t-list[hidden] { display: none; }
+.t-list li { border-bottom: 1px solid var(--line); }
+.t-list li.muted { padding: 8px 4px; font-size: 12px; }
+.t-list button.session { width: 100%; text-align: left; border-radius: 6px; padding: 6px 6px; display: block; }
+.t-list button.session span { display: block; font-size: 13px; }
+.t-list button.session small { display: block; font-size: 11px; color: var(--muted); }
+.t-list button.session:disabled { opacity: .55; cursor: default; }
+.t-notes { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow: auto; font-size: 13px; }
+.t-notes li { padding: 5px 0; border-bottom: 1px solid #ffffff0a; }
+.tag { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 6px; border-radius: 999px;
+  background: #253145; color: var(--fg); margin-right: 4px; }
+.tag.revisit { background: #5a4313; color: #ffd27a; }
+.tag.misconception { background: #5a1d1d; color: #ff9a98; }
+.tag.next { background: #1a3e52; color: var(--accent); }
+.tag.solid { background: #1e4421; color: #9be29e; }
+.t-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.t-row button { font-size: 12px; padding: 5px 10px; }
+button:disabled { opacity: .5; cursor: default; }
+#tutor .field select { flex: 0 0 170px; }
+.modal { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: #0008; padding: 16px; }
+.modal[hidden] { display: none; }
+.modal .sheet { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line2); box-shadow: var(--shadow); backdrop-filter: blur(14px); }
+.modal header { display: flex; align-items: center; gap: 6px; }
+.modal header strong { overflow-wrap: anywhere; }
+.modal header button { padding: 4px 10px; font-size: 12px; }
+#doc-body { flex: 1; min-height: 120px; overflow: auto; padding: 4px 18px 14px; border-radius: 8px; background: #0b1018; border: 1px solid var(--line);
+  overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }
+#doc-body.source { white-space: pre-wrap; padding: 12px; font: 13px/1.55 ui-monospace, "JetBrains Mono", monospace; }
+#doc-body h1 { font-size: 20px; margin: 14px 0 6px; }
+#doc-body h2 { font-size: 16px; margin: 18px 0 6px; color: var(--accent); }
+#doc-body h3 { font-size: 14px; margin: 14px 0 4px; }
+#doc-body p { margin: 6px 0; }
+#doc-body ul, #doc-body ol { margin: 4px 0; padding-left: 22px; }
+#doc-body li { margin: 3px 0; }
+#doc-body code { font: 12.5px ui-monospace, "JetBrains Mono", monospace; background: #1a2333; padding: 1px 5px; border-radius: 4px; }
+#doc-body pre.code { background: #111823; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; overflow: auto; }
+#doc-body pre.code code { background: none; padding: 0; white-space: pre; }
+#doc-body .math svg { vertical-align: middle; }
+#doc-body .math.display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; }

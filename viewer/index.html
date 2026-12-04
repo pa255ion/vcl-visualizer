@@ -24,6 +24,7 @@
     </form>
     <span class="spacer"></span>
     <a id="headset" class="btn ghost" href="quest.html" hidden title="Connect a Quest headset to this server">Headset</a>
+    <button id="tutor-btn" class="ghost off" hidden title="The tutor: session, notes, transcript, model" aria-expanded="false">Tutor</button>
     <button id="toggle-editor" class="ghost" title="Lessons and the editor">Editor</button>
     <button id="settings-btn" class="ghost icon" title="Scene, sound and voice" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.2 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
@@ -55,6 +56,58 @@
       <label class="check" title="Pause after each sentence and its drawing until you press Space">
         <input type="checkbox" id="step"> Step mode: pause after each sentence</label>
     </section>
+  </div>
+
+  <div id="tutor" class="pop wide" hidden>
+    <section id="t-off">
+      <h3>Tutor</h3>
+      <p class="muted">No tutor is connected to this server. Start one on the computer running <code>vcl serve</code>:</p>
+      <pre class="cmd">node tools/tutor/tutor.mjs</pre>
+      <p class="muted">Or start both together with <code>tools/live.sh</code>.</p>
+    </section>
+    <div id="t-on" hidden>
+      <section>
+        <h3>Session</h3>
+        <div class="t-session">
+          <div><strong id="t-title"></strong><small id="t-meta" class="muted"></small></div>
+          <span class="t-buttons">
+            <button id="t-new" title="Start a new conversation (this one stays saved)">New</button>
+            <button id="t-earlier" title="Resume an earlier session, with its memory">Earlier…</button>
+          </span>
+        </div>
+        <ul id="t-sessions" class="t-list" hidden></ul>
+        <small id="t-path" class="muted path" title="Where this session's files are"></small>
+      </section>
+      <section>
+        <h3>Notes <small class="muted">kept by the teacher while teaching</small></h3>
+        <ul id="t-notes" class="t-notes"></ul>
+        <p id="t-notes-empty" class="muted">Things to revisit, misconceptions and next steps appear here as they come up.</p>
+        <div class="t-row">
+          <button id="t-summary" class="primary" title="Ask the teacher to write up this session: covered, revisit, misconceptions, next">Write study notes</button>
+        </div>
+        <div class="t-row">
+          <button id="t-open-summary" class="ghost">Study notes</button>
+          <button id="t-open-notes" class="ghost">Notes</button>
+          <button id="t-open-transcript" class="ghost">Transcript</button>
+        </div>
+      </section>
+      <section>
+        <h3>Teacher</h3>
+        <div class="field"><span id="t-via" class="muted"></span></div>
+        <div class="field"><span>Model</span><select id="t-model"></select></div>
+        <div class="field"><span title="Higher thinks longer before answering">Effort</span><select id="t-effort"></select></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="doc" class="modal" hidden>
+    <div class="sheet">
+      <header><strong id="doc-title"></strong><span class="spacer"></span>
+        <button id="doc-source" class="ghost" title="Show the Markdown source">Source</button><button id="doc-copy" class="ghost">Copy</button><button id="doc-save" class="ghost">Download</button>
+        <button id="doc-close" class="ghost" title="Close (Esc)">✕</button></header>
+      <small id="doc-path" class="muted path"></small>
+      <div id="doc-body"></div>
+    </div>
   </div>
 
   <div id="dock" hidden>

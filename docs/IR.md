@@ -17,8 +17,19 @@ everything: names exist, types are right, and `plot`'s axes really are axes.
 | `GET /scene` | server → client | `{"cmds":[…]}`: everything needed to rebuild the current scene |
 | `POST /ask` | client → server | a learner question (plain text); broadcast as an `ask` event |
 | `POST /status` | tutor → server | `thinking` or `idle`; broadcast as a `status` event |
+| `POST /tutor` | viewer ↔ tutor | a JSON object, broadcast as `{"op":"tutor",…}`: the Tutor panel and the tutor talking (below) |
 | `GET /lessons/index.json` | server → client | built-in lessons: `[{"file","title"}]` (files at `/lessons/<file>`) |
 | `GET /library/index.json` | server → client | the `--lessons DIR` library: `{"lessons":[{"file","title"}]}` (files at `/library/<file>`; 404 without one) |
+
+**Tutor panel messages** (`POST /tutor` bodies; everyone connected sees them):
+- viewer → tutor, `"from":"viewer"`, `cmd`: `hello` (send your state), `sessions`,
+  `resume` + `id`, `new`, `summary` (write study notes), `get` + `what`
+  (`transcript`, `notes`, `summary`), `set` + `model` and/or `effort`.
+- tutor → viewers, `"from":"tutor"`, `kind`: `state` (`via`, `model`, `effort`,
+  `models`, `efforts`, `busy`, `session` {`id`, `title`, `started`, `turns`, `dir`},
+  `notes` [{`tag`, `text`, `about`, `at`}]); `note` (one new note); `sessions`
+  (`list`, `current`); `doc` (`what`, `title`, `path`, `text`: Markdown); `error` (`text`).
+  No answer to `hello` means no tutor is running.
 
 On connect, a listening WebSocket client first gets
 `{"op":"replay","cmds":[…]}`. Apply those commands **instantly** (no
