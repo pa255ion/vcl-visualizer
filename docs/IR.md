@@ -84,9 +84,14 @@ JSON object; the server broadcasts it with `"op":"answer"`:
 {"op":"answer","id":"q1","line":12,"kind":"quiz","q":"…","given":[1],"correct":false,"skipped":false,"confidence":"sure","options":["…","…"],"answer":[2]}
 ```
 
-`given` is the chosen numbers (quiz, pick: 1-based), the value (estimate), or
-true/false (recall: "I knew it"); `null` when skipped. A pick answer carries
-`ids`, an estimate `answer` and `unit`. `confidence` (`guess`, `fairly`,
+`given` is the chosen numbers (quiz, pick: 1-based), the value (estimate),
+true/false (recall: "I knew it"); for `match`, per pair in the author's order
+the right-hand item chosen (1-based over the pairs' right sides, then `extra`);
+for `order`, the steps' numbers in the learner's order; for `fill`, per blank the
+option chosen (1 is the right one). `null` when skipped. A pick answer carries
+`ids`, an estimate `answer` and `unit`, a match `pairs` and `extra`, an order
+`items`, a fill `parts` and `blanks`. `reason` is the learner's typed reasoning,
+if they gave any. `confidence` (`guess`, `fairly`,
 `sure`) is there if the learner said how sure they were; `predict: true` and
 `from` are copied from the question. The tutor reacts to answers to the
 questions it asked.
@@ -121,11 +126,15 @@ queued behind it by the time spent waiting. Commands that arrive meanwhile are
 scheduled from `T` as usual, not from `now`. The WebXR viewer holds every `say`
 after the first of a burst (a burst ends when the timeline runs empty).
 
-**Questions** (`quiz`, `pick`, `estimate`, `recall`) hold the timeline the same
+**Questions** (`quiz`, `pick`, `estimate`, `recall`, `match`, `order`, `fill`) hold the timeline the same
 way, from their start until the learner answers and continues; only that
 releases them, not "next step". Their `dur` is 0. `"hide":["t","g"]` lists
 entities to hide (not delete) while the card is up; show them again when it is
-answered, skipped or closed. `move` may carry `"on":"ax"`: then `to` is in
+answered, skipped or closed. The parser hands the new kinds over ready to draw:
+`match` has `"pairs":[["left","right"],…]` and maybe `"extra":["decoy",…]`;
+`order` has `"items"` in the right order (shuffle them to show); `fill` has its
+`"text"`, and `"parts"` (the text around the blanks, one more than the blanks)
+and `"blanks":[["right","wrong",…],…]` (the right option first; shuffle to show). `move` may carry `"on":"ax"`: then `to` is in
 those axes' data coordinates (or the figure's).
 
 **Steps, pause, back and forward** (both viewers): number the steps as

@@ -61,7 +61,7 @@ wave P "clk: p..." "en: 0.1..0" "d[7:0]: x=.=. | A5 3C" step=0.5    0 1 z x . = 
 set c focus=5       move the highlighted lines/rows        arrow note.left c.L5   point at a line
   Pins of code lines, table rows and wave signals sit at the right edge, facing right.
 ```
-Leave about 1 unit around parts for labels. A `block` warning means it's too small for its title and ports; enlarge it. A "runs off the board" or "overlaps" warning means move, shorten or shrink it.
+Leave about 1 unit around parts for labels. A `block` warning means it's too small for its title and ports; enlarge it. A "runs off the board" or "overlaps" warning means move, shorten or shrink it: an overlap warning gives both boxes (`[x a..b, y c..d]`), so you can see how far to move; if it says the board is crowded, `clear` first or enlarge the board as it suggests.
 
 **Figures from code** (computed results and specialist plots; the server renders them)
 ```
@@ -86,9 +86,12 @@ quiz "Question?" "option 1" "option 2" "option 3" answer=2 explain="Why."     an
 pick "Which one is the output layer?" n.L0 n.L1 n.L2 answer=3                  learner points at it on the board (any name, part or pin: t.R2 c.L3 s.P3 R1.a)
 estimate "Roughly what is e?" 2..3.5 answer=2.718 tol=0.05 unit="…"             slider
 recall "State Ohm's law." "V = I R"                                              flashcard; learner rates themselves
+match "Match each to its unit." "charge|coulomb" "current|ampere" extra="volt"     pair them up (2–8 pairs; extra= decoys)
+order "Order the steps." "Compute the loss" "Backpropagate" "Update the weights"   steps in the RIGHT order; shown shuffled
+fill "Complete it." "V equals [current|power] times [resistance|time]."           blanks [right|wrong|…]: right one first
 ```
 Add `predict=true` to a guess asked before you teach it (not scored), and `from="8.2"` to a review question from an earlier lesson. Name every question `q<lesson>_<n>` and never rename it (its name carries the learner's answer history). Hide any board text that gives the answer away with `hide=t,g` on the question: hidden while it's asked, back after (the parser warns about leaks).
-Ask one after explaining something important, to check it landed, not after every point. Make wrong options plausible (common misconceptions). Keep `explain=` short; it is shown and spoken after the answer.
+Ask one after explaining something important, to check it landed, not after every point. `order` suits procedures and chains of reasoning, `match` terms and their meanings or causes and effects, `fill` a key formula or definition. An answer may carry the learner's reasoning: respond to it. Make wrong options plausible (common misconceptions). Keep `explain=` short; it is shown and spoken after the answer.
 
 **Good habits**
 - Name things you'll mention again. Prefer references (`line A B`, `arrow p.right q.left`) to recomputing coordinates; lines drawn between named points follow them when they move.

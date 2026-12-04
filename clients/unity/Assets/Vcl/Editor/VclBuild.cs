@@ -342,13 +342,30 @@ namespace Vcl.EditorTools
                     }
                     app.Feed(line);
                     // VCL_QUESTIONS=1: each question as asked, then answered (wrong, then the rest right).
-                    if (dir != null && Env("VCL_QUESTIONS") != null && System.Text.RegularExpressions.Regex.IsMatch(line, "\"op\":\"(quiz|pick|estimate|recall)\""))
+                    // match/order/fill: also partly answered (-q<k>p.png), and answered wrong unless VCL_QRIGHT=1.
+                    if (dir != null && Env("VCL_QUESTIONS") != null && System.Text.RegularExpressions.Regex.IsMatch(line, "\"op\":\"(quiz|pick|estimate|recall|match|order|fill)\""))
                     {
                         app.Runtime.Timeline.Tick(app.Runtime.Now + 1000);
                         var q = app.Runtime.Question;
                         if (q == null) { Debug.LogWarning("[vcl] question didn't open"); continue; }
                         RenderKeep(Path.Combine(dir, $"{name}-q{++k}a.png"));
                         var c = q.Cmd;
+                        if (c.Op == "match" || c.Op == "order" || c.Op == "fill")
+                        {
+                            int n = (c.List(c.Op == "match" ? "pairs" : c.Op == "order" ? "items" : "blanks") ?? new List<object>()).Count;
+                            var right = Enumerable.Range(1, n).Select(i => (object)(double)(c.Op == "fill" ? 1 : i)).ToList();
+                            var wrong = new List<object>(right);
+                            if (c.Op == "fill") wrong[0] = 2.0;
+                            else if (n > 1) (wrong[0], wrong[1]) = (wrong[1], wrong[0]);
+                            if (c.Op == "match" && n > 2 && (c.List("extra")?.Count ?? 0) > 0) wrong[2] = (double)(n + 1); // a decoy
+                            var g = Env("VCL_QRIGHT") != null ? right : wrong;
+                            q.Prefill(g, Math.Max(1, n / 2));
+                            RenderKeep(Path.Combine(dir, $"{name}-q{k}p.png"));
+                            q.Submit(g);
+                            RenderKeep(Path.Combine(dir, $"{name}-q{k}b.png"));
+                            app.Runtime.Forward();
+                            continue;
+                        }
                         object given = c.Op == "estimate" ? (object)(c.Num("answer", 0) + (k % 2 == 0 ? 0 : c.Range("range")[1] * 0.2))
                             : c.Op == "recall" ? (object)true
                             : (k % 2 == 1 ? new List<object> { (double)(c.List("answer").Count == 1 && (double)c.List("answer")[0] == 1 ? 2 : 1) } : c.List("answer"));

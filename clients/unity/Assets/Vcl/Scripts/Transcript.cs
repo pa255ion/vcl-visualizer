@@ -56,7 +56,7 @@ namespace Vcl
                 if (instant || step == 0) continue;
                 string text = null, mark = null;
                 if (cmd.Op == "say") text = cmd.Str("text");
-                else if (cmd.Op == "quiz" || cmd.Op == "pick" || cmd.Op == "estimate" || cmd.Op == "recall")
+                else if (Runtime.Questions.Contains(cmd.Op))
                 {
                     text = cmd.Str("q");
                     mark = rt.Results.TryGetValue(cmd, out var r) ? (r.Skipped ? "–" : r.Correct ? "✓" : "✗") : "?";

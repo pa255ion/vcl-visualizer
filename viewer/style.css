@@ -13,7 +13,7 @@ canvas { display: block; }
 #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 8px;
   padding: 10px 14px; pointer-events: none; }
 #bar > * { pointer-events: auto; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: .14em; font-size: 15px;
+.brand { text-decoration: none; display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: .14em; font-size: 15px;
   color: var(--fg); text-shadow: 0 0 6px #000a, 0 1px 2px #000c; margin-right: 4px; }
 .logo { width: 20px; height: 20px; border-radius: 6px; display: inline-block;
   background: conic-gradient(from 210deg, var(--accent), var(--accent2), #ff7ac6, var(--accent));
@@ -170,7 +170,24 @@ body.editing #log { right: auto; }
 .pop p { margin: 6px 0; font-size: 13px; }
 .pop code, pre.cmd { font: 12px ui-monospace, "JetBrains Mono", monospace; }
 pre.cmd { background: #0b1018; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; user-select: all; }
-#tutor-btn.off { opacity: .6; }
+#tutor-btn { display: inline-flex; align-items: center; gap: 7px; }
+#tutor-btn[hidden] { display: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; }
+[data-state="off"] .dot { background: #56637a; }
+[data-state="ready"] .dot { background: var(--ok); box-shadow: 0 0 6px #66bb6a99; }
+[data-state="idle"] .dot { background: var(--warn); }
+[data-state="thinking"] .dot { background: var(--accent2); animation: thinking 1s ease-in-out infinite; }
+@keyframes thinking { 50% { box-shadow: 0 0 0 5px #b58cff33; transform: scale(1.2); } }
+#tutor-btn[data-state="off"] { opacity: .65; }
+.t-live { display: flex; align-items: center; gap: 8px; margin: 12px 0 2px; font-size: 13px; }
+.t-origin { margin-top: 8px; font-size: 12px; }
+.t-origin summary { cursor: pointer; color: var(--muted); }
+.t-origin summary:hover { color: var(--fg); }
+.t-origin dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 8px 0 0; }
+.t-origin dt { color: var(--muted); }
+.t-origin dd { margin: 0; display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
+.t-origin dd code { overflow-wrap: anywhere; font-size: 11px; background: #0b1018; padding: 2px 5px; border-radius: 4px; flex: 1; min-width: 0; }
+.t-origin dd button { padding: 1px 7px; font-size: 11px; border-radius: 6px; flex: none; }
 #tutor-btn.ping { border-color: var(--accent2); box-shadow: 0 0 0 3px #b58cff33; }
 .t-session { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
 .t-session strong { display: block; font-size: 14px; overflow-wrap: anywhere; }
@@ -220,3 +237,10 @@ button:disabled { opacity: .5; cursor: default; }
 #doc-body pre.code code { background: none; padding: 0; white-space: pre; }
 #doc-body .math svg { vertical-align: middle; }
 #doc-body .math.display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; }
+
+/* ── reasoning beside a question (live sessions) ── */
+#reason { position: fixed; left: 50%; bottom: 74px; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); z-index: 4; }
+#reason[hidden] { display: none; }
+#reason textarea { width: 100%; resize: vertical; min-height: 44px; max-height: 30vh; font: inherit; color: var(--fg);
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 8px 12px; box-shadow: var(--shadow); backdrop-filter: blur(14px); }
+#reason textarea:focus { outline: none; border-color: var(--accent2); }

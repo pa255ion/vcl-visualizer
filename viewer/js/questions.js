@@ -1,4 +1,5 @@
-// Questions for the learner (docs/SPEC.md §4.10): quiz, pick, estimate, recall.
+// Questions for the learner (docs/SPEC.md §4.10): quiz, pick, estimate, recall,
+// match (pair them up), order (put steps in sequence), fill (choose each blank's word).
 //
 // A question is a card floating in front of the board (in board units, a
 // child of the stage). The learner answers with the mouse or a controller ray:
@@ -17,6 +18,8 @@ const W = 9;          // card width, board units
 const PAD = 0.45;
 const Z = 1.5;        // in front of the board
 const TEXT = 0.36;    // body line height
+const STRUCTURED = new Set(['match', 'order', 'fill']);
+const PAIR = ['#2c6b80', '#6a4a9c', '#8a6a1c', '#2e6b55', '#8e3b5a', '#3b5a8e', '#6b6b2e', '#7a4a2e']; // match pair colours
 
 /** Where the learner has dragged cards to, from their usual place (board
  *  units; `pick` cards separately, as they start elsewhere). Remembered. */
@@ -75,8 +78,31 @@ export function startValue([lo, hi], answer, rand = Math.random) {
   return Math.abs(lo - answer) > Math.abs(hi - answer) ? lo : hi;
 }
 
-/** Is this answer right? `given`: chosen numbers (quiz, pick), a value (estimate), or true/false (recall). */
+/** 1..n in random order. */
+export function shuffled(n, rand = Math.random) {
+  const a = Array.from({ length: n }, (_, i) => i + 1);
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  // Never show it already solved (a sequence in its right order, say).
+  if (n > 1 && a.every((v, i) => v === i + 1)) [a[0], a[1]] = [a[1], a[0]];
+  return a;
+}
+
+/** How many parts of a match/order/fill answer are right, of how many. */
+export function partial(cmd, given) {
+  const n = cmd.op === 'match' ? cmd.pairs.length : cmd.op === 'order' ? cmd.items.length : cmd.blanks.length;
+  let k = 0;
+  for (let i = 0; i < n; i++) if (given?.[i] === (cmd.op === 'fill' ? 1 : i + 1)) k++;
+  return { right: k, of: n };
+}
+
+/** Is this answer right? `given`: chosen numbers (quiz, pick), a value (estimate), true/false
+ *  (recall); match: for each pair (author's order) the right-hand item chosen (1-based, decoys
+ *  after the pairs); order: the steps in the learner's order; fill: each blank's option chosen. */
 export function grade(cmd, given) {
+  if (cmd.op === 'match' || cmd.op === 'order' || cmd.op === 'fill') {
+    const p = partial(cmd, given);
+    return p.right === p.of;
+  }
   if (cmd.op === 'estimate') {
     const tol = cmd.tol ?? 0.05 * (cmd.range[1] - cmd.range[0]);
     return Math.abs(given - cmd.answer) <= tol + 1e-9;
@@ -104,6 +130,16 @@ export class QuestionCard {
     // where a guess would sit, and must be moved before Check.
     this.value = cmd.op === 'estimate' ? this.snap(startValue(cmd.range, cmd.answer)) : null;
     this.moved = false;
+    // match: the order the left- and right-hand items are shown in; pairing[left] = right.
+    if (cmd.op === 'match') {
+      this.rights = [...cmd.pairs.map((p) => p[1]), ...(cmd.extra ?? [])];
+      this.leftOrder = shuffled(cmd.pairs.length);
+      this.rightOrder = shuffled(this.rights.length);
+      this.pairing = new Map();
+      this.sel = null;
+    }
+    if (cmd.op === 'order') { this.shownOrder = shuffled(cmd.items.length); this.seq = []; }
+    if (cmd.op === 'fill') { this.optOrder = cmd.blanks.map((b) => shuffled(b.length)); this.fills = cmd.blanks.map(() => null); }
     this.confidence = null; // 'guess' | 'fairly' | 'sure', if the learner says
     this.revealed = false; // recall: answer shown
     this.result = null;
@@ -144,7 +180,7 @@ export class QuestionCard {
       return tp;
     };
 
-    let kind = { quiz: this.multi ? 'Choose every right answer' : 'Question', pick: this.multi ? 'Point at every right one on the board' : 'Point at it on the board', estimate: 'Estimate', recall: 'Recall' }[c.op];
+    let kind = { quiz: this.multi ? 'Choose every right answer' : 'Question', pick: this.multi ? 'Point at every right one on the board' : 'Point at it on the board', estimate: 'Estimate', recall: 'Recall', match: 'Match them up', order: 'Put them in order', fill: 'Fill in the blanks' }[c.op];
     if (c.predict) kind = `Guess first (not scored) · ${kind}`;
     if (c.from) kind = `Review from ${c.from} · ${kind}`;
     const pick = c.op === 'pick';
@@ -171,6 +207,12 @@ export class QuestionCard {
       y -= 0.5;
       this.slider(body, x0 + 0.3, y, inner - 0.6);
       y -= 1.0;
+    } else if (c.op === 'match') {
+      y = this.renderMatch(body, x0, y, inner);
+    } else if (c.op === 'order') {
+      y = this.renderOrder(body, x0, y, inner);
+    } else if (c.op === 'fill') {
+      y = this.renderFill(body, x0, y, inner);
     } else if (c.op === 'recall') {
       if (!this.revealed) {
         text('Say the answer out loud, then reveal it.', 0.3, C.muted);
@@ -193,12 +235,16 @@ export class QuestionCard {
         : c.op === 'recall' ? 'Worth another look' : res.confidence === 'sure' ? '✗ Not quite, though you were sure: worth remembering why' : '✗ Not quite';
       text(head, 0.42, res.skipped ? C.muted : res.correct ? C.okFg : C.errFg);
       if (c.op === 'estimate' && !res.skipped) text(`You said ${this.format(res.given)}; the answer is ${this.format(c.answer)}.`, 0.32, C.fg);
+      if (STRUCTURED.has(c.op) && !res.skipped && !res.correct) {
+        const p = partial(c, res.given);
+        text(`${p.right} of ${p.of} right.`, 0.32, C.fg);
+      }
       if (c.explain) { y -= 0.1; text(c.explain, 0.34, C.fg); }
       y -= 0.25;
       this.button(body, W / 2 - PAD - 3, y, 3, 0.75, 'Continue ▸', () => this.onContinue(), { bg: C.chosen });
       y -= 0.75;
     } else {
-      const canCheck = this.multi || c.op === 'estimate';
+      const canCheck = this.multi || c.op === 'estimate' || STRUCTURED.has(c.op);
       if (pick && !canCheck) {
         // Short card: Skip sits beside the question.
         this.button(body, W / 2 - PAD - 1.9, -PAD - 0.4, 1.9, 0.7, 'Skip', () => this.skip(), { size: 0.3 });
@@ -222,10 +268,10 @@ export class QuestionCard {
           }
           y -= 0.8;
         }
-        const ready = c.op === 'estimate' || this.chosen.size > 0;
+        const ready = c.op === 'estimate' || (STRUCTURED.has(c.op) ? this.complete() : this.chosen.size > 0);
         const check = () => {
           if (c.op === 'estimate' && !this.moved) { this.hint = 'Drag the slider to your estimate first.'; return this.render(); }
-          this.finish(c.op === 'estimate' ? this.value : [...this.chosen]);
+          this.finish(c.op === 'estimate' ? this.value : STRUCTURED.has(c.op) ? this.structuredAnswer() : [...this.chosen]);
         };
         this.button(body, x0, y, 2.6, 0.75, 'Check', ready ? check : null, { bg: ready ? C.chosen : C.button });
       }
@@ -234,6 +280,165 @@ export class QuestionCard {
     }
     y -= PAD;
     this.finishCard(body, y);
+  }
+
+  /** match/order/fill: is every part answered? */
+  complete() {
+    const c = this.cmd;
+    if (c.op === 'match') return this.pairing.size === c.pairs.length;
+    if (c.op === 'order') return this.seq.length === c.items.length;
+    return this.fills.every((f) => f != null);
+  }
+
+  structuredAnswer() {
+    const c = this.cmd;
+    if (c.op === 'match') return c.pairs.map((_, i) => this.pairing.get(i + 1));
+    if (c.op === 'order') return [...this.seq];
+    return [...this.fills];
+  }
+
+  /** Two columns: press a left-hand item, then its partner on the right. Pairs share a colour
+   *  and a line; pressing a paired item undoes it. */
+  renderMatch(body, x0, y, inner) {
+    const text = (str, size, color, x = x0, width = inner) => { y -= this.textAt(body, str, size, color, x, y, width); };
+    const c = this.cmd, res = this.result, gap = 0.9, colW = (inner - gap) / 2, size = 0.3;
+    if (!res) { text(this.sel ? 'Now press its partner on the right.' : 'Press an item on the left, then its partner on the right.', 0.26, C.muted); y -= 0.12; }
+    const given = res?.given ?? c.pairs.map((_, i) => this.pairing.get(i + 1));
+    const colourOf = (left) => PAIR[(this.leftOrder.indexOf(left)) % PAIR.length];
+    const rowH = (items) => Math.max(...items.map((t) => wrap(t, charsFor(colW - 0.5, size)).split('\n').length)) * size * 1.25 + 0.3;
+    const hl = rowH(c.pairs.map((p) => p[0])), hr = rowH(this.rights);
+    const leftAt = new Map(), rightAt = new Map();
+    let yl = y, yr = y;
+    for (const li of this.leftOrder) {
+      const r = given[li - 1], paired = r != null;
+      let bg = paired ? colourOf(li) : this.sel === li ? C.chosen : C.button;
+      if (res) bg = res.skipped ? C.button : r === li ? C.ok : C.err;
+      const mark = res && !res.skipped ? (r === li ? '✓ ' : '✗ ') : this.sel === li ? '▸ ' : '';
+      const label = wrap(`${mark}${c.pairs[li - 1][0]}`, charsFor(colW - 0.5, size));
+      this.button(body, x0, yl, colW, hl, label, res ? null : () => this.pressLeft(li), { bg, align: 'left', size });
+      leftAt.set(li, yl - hl / 2);
+      yl -= hl + 0.15;
+    }
+    const rx = x0 + colW + gap;
+    for (const ri of this.rightOrder) {
+      const owner = [...this.pairing].find(([, r]) => r === ri)?.[0] ?? (res ? given.findIndex((g) => g === ri) + 1 || null : null);
+      let bg = owner ? colourOf(owner) : C.button;
+      if (res) bg = res.skipped ? C.button : ri <= c.pairs.length ? (given[ri - 1] === ri ? C.ok : '#3a4a2e') : owner ? C.err : C.button;
+      const label = wrap(this.rights[ri - 1], charsFor(colW - 0.5, size));
+      this.button(body, rx, yr, colW, hr, label, res ? null : () => this.pressRight(ri), { bg, align: 'left', size });
+      rightAt.set(ri, yr - hr / 2);
+      yr -= hr + 0.15;
+    }
+    // Lines between partners: the learner's (green right, red wrong), then any right pair they missed (dashed).
+    const line = (ya, yb, color, dashed = false) => {
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x0 + colW, ya, 0.015), new THREE.Vector3(rx, yb, 0.015)]);
+      const m = dashed ? new THREE.LineDashedMaterial({ color, dashSize: 0.12, gapSize: 0.08, transparent: true }) : new THREE.LineBasicMaterial({ color, transparent: true });
+      const l = new THREE.Line(g, m);
+      if (dashed) l.computeLineDistances();
+      body.add(l);
+    };
+    given.forEach((r, i) => {
+      if (r == null) return;
+      line(leftAt.get(i + 1), rightAt.get(r), res && !res.skipped ? (r === i + 1 ? C.okFg : C.errFg) : '#e8edf3');
+    });
+    if (res && !res.skipped) given.forEach((r, i) => { if (r !== i + 1) line(leftAt.get(i + 1), rightAt.get(i + 1), C.okFg, true); });
+    return Math.min(yl, yr) - 0.1;
+  }
+
+  pressLeft(li) {
+    if (this.pairing.has(li)) { this.pairing.delete(li); this.sel = li; }
+    else this.sel = this.sel === li ? null : li;
+    this.render();
+  }
+
+  pressRight(ri) {
+    if (this.sel == null) {
+      for (const [l, r] of this.pairing) if (r === ri) { this.pairing.delete(l); this.sel = l; }
+      return this.render();
+    }
+    for (const [l, r] of this.pairing) if (r === ri) this.pairing.delete(l);
+    this.pairing.set(this.sel, ri);
+    // Next: the first left-hand item still unpaired.
+    this.sel = this.leftOrder.find((l) => !this.pairing.has(l)) ?? null;
+    this.render();
+  }
+
+  /** Press the steps in the order they go; each gets its number (press again to take it out). */
+  renderOrder(body, x0, y, inner) {
+    const text = (str, size, color, x = x0, width = inner) => { y -= this.textAt(body, str, size, color, x, y, width); };
+    const c = this.cmd, res = this.result, size = TEXT * 0.95;
+    if (!res) {
+      text(this.seq.length ? 'Keep going: press the next step (a numbered one again to take it out).' : 'Press the steps in the order they go: first one first.', 0.26, C.muted);
+      y -= 0.12;
+      for (const n of this.shownOrder) {
+        const at = this.seq.indexOf(n);
+        const label = wrap(`${at >= 0 ? at + 1 : '·'}   ${c.items[n - 1]}`, charsFor(inner - 0.5, size));
+        const h = label.split('\n').length * size * 1.25 + 0.3;
+        this.button(body, x0, y, inner, h, label, () => this.pressStep(n), { bg: at >= 0 ? C.chosen : C.button, align: 'left', size });
+        y -= h + 0.12;
+      }
+      return y;
+    }
+    // Answered: the right order, each marked with where the learner put it.
+    text('The right order:', 0.26, C.muted);
+    y -= 0.1;
+    c.items.forEach((item, i) => {
+      const at = res.skipped ? -1 : res.given.indexOf(i + 1);
+      const ok = at === i;
+      const note = res.skipped ? '' : ok ? '  ✓' : `  ✗ (you: ${at + 1})`;
+      const label = wrap(`${i + 1}   ${item}${note}`, charsFor(inner - 0.5, size));
+      const h = label.split('\n').length * size * 1.25 + 0.3;
+      this.button(body, x0, y, inner, h, label, null, { bg: res.skipped ? C.button : ok ? C.ok : C.err, align: 'left', size });
+      y -= h + (i < c.items.length - 1 ? 0.02 : 0.12);
+      if (i < c.items.length - 1) { text('↓', 0.26, C.muted, x0 + 0.3, 1); y -= 0.02; }
+    });
+    return y;
+  }
+
+  pressStep(n) {
+    const at = this.seq.indexOf(n);
+    if (at >= 0) this.seq.splice(at, 1); else this.seq.push(n);
+    this.render();
+  }
+
+  /** The sentence with numbered gaps (filled as the learner chooses), then each gap's options. */
+  renderFill(body, x0, y, inner) {
+    const text = (str, size, color, x = x0, width = inner) => { y -= this.textAt(body, str, size, color, x, y, width); };
+    const c = this.cmd, res = this.result, size = 0.3;
+    const chosen = res && !res.skipped ? res.given : this.fills;
+    let sentence = '';
+    c.parts.forEach((part, i) => {
+      sentence += part;
+      if (i >= c.blanks.length) return;
+      const k = res ? 1 : chosen[i];
+      sentence += k ? `⟨${c.blanks[i][k - 1]}⟩` : `⟨ ${i + 1} ⟩`;
+    });
+    text(sentence, 0.38, res ? '#ffe066' : C.fg);
+    y -= 0.25;
+    c.blanks.forEach((opts, i) => {
+      const label = new TextPlane(String(i + 1), { size: 0.3, color: C.muted });
+      label.mesh.position.set(x0 + 0.15, y - 0.32, 0.02);
+      body.add(label.mesh);
+      let x = x0 + 0.5;
+      for (const k of this.optOrder[i]) {
+        const w = Math.min(inner - 0.5, Math.max(1.2, opts[k - 1].length * size * 0.56 + 0.6));
+        if (x + w > x0 + inner) { x = x0 + 0.5; y -= 0.72; }
+        let bg = chosen[i] === k ? C.chosen : C.button;
+        if (res && !res.skipped) bg = k === 1 ? C.ok : res.given[i] === k ? C.err : C.button;
+        this.button(body, x, y, w, 0.62, opts[k - 1], res ? null : () => { this.fills[i] = this.fills[i] === k ? null : k; this.render(); }, { bg, size });
+        x += w + 0.15;
+      }
+      y -= 0.8;
+    });
+    return y;
+  }
+
+  /** Left-aligned wrapped text with its top at y; returns its height. */
+  textAt(body, str, size, color, x, y, width) {
+    const tp = new TextPlane(wrap(str, charsFor(width, size)), { size, color, align: 'left' });
+    tp.mesh.position.set(x + tp.width / 2, y - tp.height / 2, 0.02);
+    body.add(tp.mesh);
+    return tp.height;
   }
 
   finishCard(body, y) {

@@ -150,6 +150,11 @@ pub const ops = [_]Op{
     .{ .name = "pick", .kind = .flow, .pos = &.{ P("q", .str), .{ .name = "ids", .ty = .id, .many = true, .part = true, .any_pin = true, .min = 2, .max = 12 } }, .keys = &.{ P("answer", .nums), P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
     .{ .name = "estimate", .kind = .flow, .pos = &.{ P("q", .str), P("range", .range) }, .keys = &.{ P("answer", .num), P("tol", .num), P("step", .num), P("unit", .str), P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
     .{ .name = "recall", .kind = .flow, .pos = &.{ P("q", .str), P("answer", .str) }, .keys = &.{ P("explain", .str), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
+    // match: "left|right" pairs (extra="x|y": right-hand decoys); order: steps in the right order
+    // (shown shuffled); fill: a sentence with [right|wrong|wrong] blanks (options shown shuffled).
+    .{ .name = "match", .kind = .flow, .pos = &.{ P("q", .str), .{ .name = "pairs", .ty = .str, .many = true, .min = 2, .max = 8 } }, .keys = &.{ P("extra", .str), P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
+    .{ .name = "order", .kind = .flow, .pos = &.{ P("q", .str), .{ .name = "items", .ty = .str, .many = true, .min = 3, .max = 8 } }, .keys = &.{ P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
+    .{ .name = "fill", .kind = .flow, .pos = &.{ P("q", .str), P("text", .str) }, .keys = &.{ P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
     // 2D
     .{ .name = "pt", .kind = .draw, .pos = &.{P("at", .point)}, .keys = &.{size}, .dur = 0.3 },
     .{ .name = "line", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ width, dash }, .dur = 0.6 },
@@ -278,6 +283,8 @@ const Entity = struct {
     /// and whether it is faded out: a question's answer mustn't be readable there.
     shown: []const u8 = "",
     hidden: bool = false,
+    /// Where a `pt` sits (board coordinates), so `A.top+0,0.4` can be placed.
+    pos: ?[2]f64 = null,
     /// Estimated board-space extent (x0, y0, x1, y1) of text, panels, blocks,
     /// waves and nodes placed at board coordinates; null when unknown or moved.
     box: ?[4]f64 = null,
@@ -310,6 +317,8 @@ pub const Scene = struct {
     /// Usable board area (x -w/2..w/2, y -h/2..h/2) and the depth of the stage in
     /// front of it; set by `board`, kept by `clear`.
     board: Vec3 = default_board,
+    /// The title's length in characters (0: none); it sits at the board's top.
+    title_len: usize = 0,
     /// Set by `Stream` for the lines of a `par` … `end` block after the first.
     force_par: bool = false,
     /// Sample `plot` and `surf` into points (IR fields `polys` and `zgrid`).
@@ -380,6 +389,17 @@ pub const Scene = struct {
     pub fn reset(s: *Scene) void {
         s.freeAll();
         s.names.clearRetainingCapacity();
+        s.title_len = 0;
+    }
+
+    /// The title's box (as drawn: 0.62 high, centred 0.65 below the board's top edge).
+    fn titleBox(s: *const Scene) ?[4]f64 {
+        if (s.title_len == 0) return null;
+        const sz = 0.62;
+        const w = @as(f64, @floatFromInt(s.title_len)) * 0.45 * sz + 0.4 * sz;
+        const y = s.board[1] / 2 - 0.65;
+        const h: f64 = 1.0 * sz; // the letters, not the text's padding
+        return .{ -w / 2, y - h / 2, w / 2, y + h / 2 };
     }
 
     fn freeAll(s: *Scene) void {
@@ -556,6 +576,122 @@ fn holdsKeyWords(hay: []const u8, answer: []const u8) bool {
     return keys >= 3 and found * 5 >= keys * 4;
 }
 
+/// A LaTeX formula's rough size: width in symbols, height in lines (a fraction
+/// is about two, a matrix one per row). Commands count as one symbol (\alpha)
+/// or none (\left, \mathbf, spacing); sub- and superscripts count 0.7.
+pub fn texExtent(tex: []const u8) struct { w: f64, h: f64 } {
+    const R = struct { w: f64, h: f64 };
+    const Scan = struct {
+        src: []const u8,
+        i: usize = 0,
+        fn group(sc: *@This()) R {
+            // A {…} group, or a single symbol.
+            if (sc.i < sc.src.len and sc.src[sc.i] == '{') {
+                sc.i += 1;
+                const r = sc.seq('}');
+                if (sc.i < sc.src.len) sc.i += 1;
+                return r;
+            }
+            return sc.atom();
+        }
+        fn atom(sc: *@This()) R {
+            if (sc.i >= sc.src.len) return .{ .w = 0, .h = 1 };
+            const c = sc.src[sc.i];
+            if (c == '\\') {
+                sc.i += 1;
+                const st = sc.i;
+                while (sc.i < sc.src.len and std.ascii.isAlphabetic(sc.src[sc.i])) sc.i += 1;
+                const cmd = sc.src[st..sc.i];
+                if (cmd.len == 0) { // \, \; \{ …
+                    if (sc.i < sc.src.len) sc.i += 1;
+                    return .{ .w = if (st < sc.src.len and (sc.src[st] == '{' or sc.src[st] == '}' or sc.src[st] == '|')) 1 else 0.3, .h = 1 };
+                }
+                if (std.mem.eql(u8, cmd, "frac") or std.mem.eql(u8, cmd, "dfrac") or std.mem.eql(u8, cmd, "tfrac")) {
+                    const a = sc.group();
+                    const b = sc.group();
+                    return .{ .w = @max(a.w, b.w) + 0.4, .h = a.h + b.h };
+                }
+                if (std.mem.eql(u8, cmd, "sqrt")) {
+                    const a = sc.group();
+                    return .{ .w = a.w + 1, .h = a.h + 0.15 };
+                }
+                if (std.mem.eql(u8, cmd, "begin")) return sc.env();
+                if (std.mem.eql(u8, cmd, "end")) {
+                    _ = sc.group();
+                    return .{ .w = 0, .h = 1 };
+                }
+                if (std.mem.eql(u8, cmd, "quad")) return .{ .w = 1.7, .h = 1 };
+                if (std.mem.eql(u8, cmd, "qquad")) return .{ .w = 3.4, .h = 1 };
+                const zero = [_][]const u8{ "left", "right", "mathbf", "mathrm", "mathit", "mathcal", "mathbb", "boldsymbol", "operatorname", "text", "textbf", "displaystyle", "limits", "big", "Big", "bigg", "Bigg", "hat", "bar", "vec", "tilde", "dot", "ddot", "overline", "underline" };
+                for (zero) |z| if (std.mem.eql(u8, cmd, z)) {
+                    if (sc.i < sc.src.len and sc.src[sc.i] == '{') return sc.group();
+                    return .{ .w = 0, .h = 1 };
+                };
+                const wide = [_][]const u8{ "sum", "prod", "int", "lim", "log", "ln", "sin", "cos", "tan", "exp", "max", "min", "det" };
+                for (wide) |z| if (std.mem.eql(u8, cmd, z)) return .{ .w = if (z.len > 3) 2.2 else @as(f64, @floatFromInt(@max(z.len, 2))) * 0.8, .h = 1 };
+                return .{ .w = 1, .h = 1 }; // \alpha, \cdot, \to …
+            }
+            sc.i += 1;
+            return switch (c) {
+                ' ', '\t', '\n', '{', '}', '&' => .{ .w = 0, .h = 1 },
+                '=', '+', '-', '<', '>' => .{ .w = 1.6, .h = 1 }, // with spacing around
+                ',', '.', ';' => .{ .w = 0.5, .h = 1 },
+                else => .{ .w = 1, .h = 1 },
+            };
+        }
+        /// A sequence up to `stop` (or the end): widths add, heights take the tallest.
+        fn seq(sc: *@This(), stop: u8) R {
+            var r: R = .{ .w = 0, .h = 1 };
+            while (sc.i < sc.src.len and sc.src[sc.i] != stop) {
+                const c = sc.src[sc.i];
+                if (c == '^' or c == '_') {
+                    sc.i += 1;
+                    const a = sc.group();
+                    r.w += 0.7 * a.w;
+                    r.h = @max(r.h, 1 + 0.35 * a.h);
+                    continue;
+                }
+                const a = if (c == '{') sc.group() else sc.atom();
+                r.w += a.w;
+                r.h = @max(r.h, a.h);
+            }
+            return r;
+        }
+        /// \begin{env}…\end{env}: rows split at \\\\, columns at &.
+        fn env(sc: *@This()) R {
+            _ = sc.group(); // its name
+            const start = sc.i;
+            const end = std.mem.indexOfPos(u8, sc.src, start, "\\end") orelse sc.src.len;
+            const body = sc.src[start..end];
+            sc.i = end;
+            var rows = std.mem.splitSequence(u8, body, "\\\\");
+            var nrow: f64 = 0;
+            var cols: [16]f64 = @splat(0);
+            var ncol: usize = 0;
+            var row_h: f64 = 0;
+            while (rows.next()) |row| {
+                if (std.mem.trim(u8, row, " \t\n").len == 0) continue;
+                nrow += 1;
+                var cells = std.mem.splitScalar(u8, row, '&');
+                var k: usize = 0;
+                while (cells.next()) |cell| : (k += 1) if (k < cols.len) {
+                    var inner: @This() = .{ .src = cell };
+                    const r = inner.seq(0);
+                    cols[k] = @max(cols[k], r.w);
+                    row_h = @max(row_h, r.h);
+                    ncol = @max(ncol, k + 1);
+                };
+            }
+            var w: f64 = 1.6; // the brackets
+            for (cols[0..ncol]) |cw| w += cw + 1.0;
+            return .{ .w = w, .h = @max(1, nrow * row_h * 0.95) };
+        }
+    };
+    var sc: Scan = .{ .src = tex };
+    const r = sc.seq(0);
+    return .{ .w = r.w, .h = r.h };
+}
+
 /// Do two boxes (x0, y0, x1, y1) overlap by more than a touch?
 fn overlapArea(a: [4]f64, b: [4]f64) bool {
     return @min(a[2], b[2]) - @max(a[0], b[0]) > 0.1 and @min(a[3], b[3]) - @max(a[1], b[1]) > 0.1;
@@ -638,6 +774,8 @@ const LineParser = struct {
     op: *const Op = undefined,
     /// Text of a `<<TAG` block; stands in as the last positional argument.
     body: ?[]const u8 = null,
+    /// The board position lintBounds resolved for this command (for a pt's `pos`).
+    at_resolved: ?[2]f64 = null,
 
     const Error = error{ Bad, OutOfMemory, WriteFailed };
 
@@ -877,13 +1015,18 @@ const LineParser = struct {
             dur = fields.items[0].val.num;
         }
         const axes_label_box: ?[4]f64 = if (std.mem.eql(u8, op.name, "axes")) try p.checkAxes(fields.items, on == null) else null;
-        if (op.question) try p.checkQuestion(fields.items);
+        if (op.question) try p.checkQuestion(&fields);
         if (std.mem.eql(u8, op.name, "data")) return p.runData(name.?, fieldStr(fields.items, "lang").?, fieldStr(fields.items, "code").?);
         if (std.mem.eql(u8, op.name, "fig") and std.mem.trim(u8, fieldStr(fields.items, "code").?, " \t\r\n").len == 0)
             return p.fail("fig: the code is empty; put it in a <<END block: f: fig 0,0 python <<END … END", .{});
         if (std.mem.eql(u8, op.name, "say") and !hasKey(keyed.items, "dur")) dur = speechDuration(fields.items[0].val.str);
         if (std.mem.eql(u8, op.name, "say")) if (unroundedNumber(fields.items[0].val.str)) |n|
             try p.warn("say: round numbers for speech (\"{s}\" is hard to follow by ear: \"about …\")", .{n});
+        if (std.mem.eql(u8, op.name, "title")) {
+            const t = fields.items[0].val.str;
+            p.scene.title_len = std.unicode.utf8CountCodepoints(t) catch t.len;
+            if (p.scene.titleBox()) |tb| try p.lintOverlap("the title", tb);
+        }
         if (std.mem.eql(u8, op.name, "board")) {
             var b = default_board;
             if (fields.items.len > 0) {
@@ -1040,6 +1183,7 @@ const LineParser = struct {
             }
             if (std.mem.eql(u8, op.name, "axes")) p.scene.names.getPtr(i).?.axes = axesRanges(fields.items);
             if (box) |b| p.scene.names.getPtr(i).?.box = b;
+            if (std.mem.eql(u8, op.name, "pt")) p.scene.names.getPtr(i).?.pos = p.at_resolved;
             if (std.mem.eql(u8, op.name, "group"))
                 for (fields.items[0].val.list) |v| {
                     p.scene.setParent(v.id, i);
@@ -1114,9 +1258,12 @@ const LineParser = struct {
     }
 
     /// quiz/pick need answer=N (1-based, several for quiz/pick: 1,3) among
-    /// their choices; estimate's answer must lie in its range.
-    fn checkQuestion(p: *LineParser, fields: anytype) Error!void {
+    /// their choices; estimate's answer must lie in its range. match, order and
+    /// fill are parsed into the lists the clients use (pairs, extra; parts, blanks).
+    fn checkQuestion(p: *LineParser, list: anytype) Error!void {
         const op = p.op.name;
+        try p.shapeQuestion(list);
+        const fields = list.items;
         // hide=a,b: board things hidden while the question is open (back once it's answered).
         for (fields) |*f| if (std.mem.eql(u8, f.name, "hide")) {
             var ids: std.ArrayList(Value) = .empty;
@@ -1203,6 +1350,52 @@ const LineParser = struct {
             if (answer.len == 1 and right_len > wrong_max + 15 and @as(f64, @floatFromInt(right_len)) > 1.4 * @as(f64, @floatFromInt(wrong_max)))
                 try p.warn("quiz: the right option is much the longest, and the longest is what a guess picks; even out their lengths", .{});
         }
+        if (std.mem.eql(u8, op, "fill")) {
+            const parts = fieldVal(fields, "parts").?.list;
+            const blanks = fieldVal(fields, "blanks").?.list;
+            var full: std.ArrayList(u8) = .empty; // the sentence filled in right
+            for (parts, 0..) |part, i| {
+                try full.appendSlice(p.arena, part.str);
+                if (i < blanks.len) try full.appendSlice(p.arena, blanks[i].list[0].str);
+            }
+            const t = std.mem.trim(u8, full.items, " \t");
+            if (t.len >= 5) try needles.append(p.arena, t);
+            for (blanks, 1..) |b, k| {
+                const right = b.list[0].str.len;
+                var wrong_max: usize = 0;
+                for (b.list[1..]) |o| wrong_max = @max(wrong_max, o.str.len);
+                if (b.list.len > 1 and right > wrong_max + 10 and @as(f64, @floatFromInt(right)) > 1.4 * @as(f64, @floatFromInt(wrong_max)))
+                    try p.warn("fill: in blank {d} the right option is much the longest, and the longest is what a guess picks; even out their lengths", .{k});
+            }
+            for (blanks, 1..) |b, k| if (b.list.len == 1)
+                try p.warn("fill: blank {d} has only one option, so it answers itself; add wrong ones: [right|wrong|wrong]", .{k});
+        }
+        // order: every step, in order, in one text on the board (the list it asks for).
+        if (std.mem.eql(u8, op, "order")) {
+            const items = fieldVal(fields, "items").?.list;
+            for (p.scene.names.keys(), p.scene.names.values()) |id, e| {
+                if (e.hidden or e.shown.len == 0 or isHidden(fields, id)) continue;
+                var at: usize = 0;
+                const all = for (items) |v| {
+                    const k = std.ascii.indexOfIgnoreCasePos(e.shown, at, std.mem.trim(u8, v.str, " \t.")) orelse break false;
+                    at = k + 1;
+                } else true;
+                if (all) return p.warn("order: its steps are on the board in order (in {s}); add hide={s} to the question (hidden while asked, back after)", .{ id, id });
+            }
+        }
+        // match: most pairs side by side in one text on the board (a table of them).
+        if (std.mem.eql(u8, op, "match")) {
+            const pairs = fieldVal(fields, "pairs").?.list;
+            for (p.scene.names.keys(), p.scene.names.values()) |id, e| {
+                if (e.hidden or e.shown.len == 0 or isHidden(fields, id)) continue;
+                var both: usize = 0;
+                for (pairs) |pr| {
+                    if (containsAnswer(e.shown, pr.list[0].str) and containsAnswer(e.shown, pr.list[1].str)) both += 1;
+                }
+                if (both >= 2 and both * 2 >= pairs.len)
+                    return p.warn("match: {d} of its {d} pairs are on the board together (in {s}); add hide={s} to the question (hidden while asked, back after)", .{ both, pairs.len, id, id });
+            }
+        }
         // Readable on the board right now?
         for (needles.items) |n| {
             for (p.scene.names.keys(), p.scene.names.values()) |id, e| {
@@ -1265,6 +1458,86 @@ const LineParser = struct {
                 if (right_has and !wrong_has)
                     return p.warn("pick: the right choice is labelled with \"{s}\", a word the question uses: that tests reading, not memory; fade its label first", .{w});
             }
+        }
+    }
+
+    /// match: "a|b" pairs → [["a","b"],…] and extra="x|y" → ["x","y"]; order: no
+    /// repeats; fill: its text → parts (the text around the blanks) and blanks
+    /// (each blank's options, the right one first).
+    fn shapeQuestion(p: *LineParser, list: anytype) Error!void {
+        const op = p.op.name;
+        const fields = list.items;
+        if (std.mem.eql(u8, op, "match")) {
+            var rights: std.ArrayList([]const u8) = .empty;
+            var lefts: std.ArrayList([]const u8) = .empty;
+            for (fields) |*f| if (std.mem.eql(u8, f.name, "pairs")) {
+                const pairs = try p.arena.alloc(Value, f.val.list.len);
+                for (f.val.list, 0..) |v, i| {
+                    const bar = std.mem.indexOfScalar(u8, v.str, '|') orelse
+                        return p.fail("match: \"{s}\" needs a | between the two sides: \"term|meaning\"", .{clip(v.str, 40)});
+                    const a = std.mem.trim(u8, v.str[0..bar], " \t");
+                    const b = std.mem.trim(u8, v.str[bar + 1 ..], " \t");
+                    if (a.len == 0 or b.len == 0) return p.fail("match: \"{s}\" has an empty side", .{clip(v.str, 40)});
+                    for (lefts.items) |x| if (std.mem.eql(u8, x, a)) return p.fail("match: \"{s}\" is on the left twice", .{clip(a, 40)});
+                    for (rights.items) |x| if (std.mem.eql(u8, x, b)) return p.fail("match: \"{s}\" is on the right twice; each right-hand item matches one left-hand item", .{clip(b, 40)});
+                    try lefts.append(p.arena, a);
+                    try rights.append(p.arena, b);
+                    const pair = try p.arena.alloc(Value, 2);
+                    pair[0] = .{ .str = a };
+                    pair[1] = .{ .str = b };
+                    pairs[i] = .{ .list = pair };
+                }
+                f.val = .{ .list = pairs };
+            };
+            for (fields) |*f| if (std.mem.eql(u8, f.name, "extra")) {
+                var extra: std.ArrayList(Value) = .empty;
+                var it = std.mem.splitScalar(u8, f.val.str, '|');
+                while (it.next()) |raw| {
+                    const x = std.mem.trim(u8, raw, " \t");
+                    if (x.len == 0) continue;
+                    for (rights.items) |r| if (std.mem.eql(u8, r, x)) return p.fail("match: extra \"{s}\" is already a right-hand side", .{clip(x, 40)});
+                    try rights.append(p.arena, x);
+                    try extra.append(p.arena, .{ .str = x });
+                }
+                if (extra.items.len == 0) return p.fail("match: extra= needs decoys: extra=\"x|y\"", .{});
+                if (rights.items.len > 10) return p.fail("match: at most 10 right-hand items with the decoys, got {d}", .{rights.items.len});
+                f.val = .{ .list = extra.items };
+            };
+        } else if (std.mem.eql(u8, op, "order")) {
+            const items = fieldVal(fields, "items").?.list;
+            for (items, 0..) |v, i| {
+                if (std.mem.trim(u8, v.str, " \t").len == 0) return p.fail("order: step {d} is empty", .{i + 1});
+                for (items[0..i]) |w| if (std.mem.eql(u8, v.str, w.str)) return p.fail("order: \"{s}\" is listed twice", .{clip(v.str, 40)});
+            }
+        } else if (std.mem.eql(u8, op, "fill")) {
+            const text = fieldStr(fields, "text").?;
+            var parts: std.ArrayList(Value) = .empty;
+            var blanks: std.ArrayList(Value) = .empty;
+            var start: usize = 0; // where the current part began
+            var i: usize = 0;
+            while (std.mem.indexOfScalarPos(u8, text, i, '[')) |open| {
+                const close = std.mem.indexOfScalarPos(u8, text, open, ']') orelse break;
+                const inner = text[open + 1 .. close];
+                i = close + 1;
+                if (std.mem.indexOfScalar(u8, inner, '|') == null) continue; // [x]: just text
+                var opts: std.ArrayList(Value) = .empty;
+                var it = std.mem.splitScalar(u8, inner, '|');
+                while (it.next()) |raw| {
+                    const o = std.mem.trim(u8, raw, " \t");
+                    if (o.len == 0) return p.fail("fill: blank {d} has an empty option: [{s}]", .{ blanks.items.len + 1, inner });
+                    for (opts.items) |x| if (std.mem.eql(u8, x.str, o)) return p.fail("fill: blank {d} lists \"{s}\" twice", .{ blanks.items.len + 1, o });
+                    try opts.append(p.arena, .{ .str = o });
+                }
+                if (opts.items.len > 6) return p.fail("fill: blank {d} has {d} options; at most 6", .{ blanks.items.len + 1, opts.items.len });
+                try parts.append(p.arena, .{ .str = text[start..open] });
+                try blanks.append(p.arena, .{ .list = opts.items });
+                start = close + 1;
+            }
+            try parts.append(p.arena, .{ .str = text[start..] });
+            if (blanks.items.len == 0) return p.fail("fill: no blanks; write each as [right|wrong|wrong] (the right one first; they're shown shuffled)", .{});
+            if (blanks.items.len > 6) return p.fail("fill: {d} blanks; at most 6 (split it into two questions)", .{blanks.items.len});
+            try list.append(p.arena, .{ .name = "parts", .val = .{ .list = parts.items } });
+            try list.append(p.arena, .{ .name = "blanks", .val = .{ .list = blanks.items } });
         }
     }
 
@@ -2080,15 +2353,18 @@ const LineParser = struct {
     /// checked against the renderer in Chromium.
     fn lintBounds(p: *LineParser, fields: anytype) Error!?[4]f64 {
         const op = p.op.name;
-        const at = for (fields) |f| {
+        p.at_resolved = null;
+        const at: Vec3 = for (fields) |f| {
             if (std.mem.eql(u8, f.name, "at")) switch (f.val) {
                 .point => |pt| switch (pt) {
                     .abs => |v| break v,
-                    else => return null,
+                    // Placed by another thing (`A.top+0,0.4`): where that is, if we know.
+                    .ref => |r| break p.refPoint(r.id, r.anchor, r.off) orelse return null,
                 },
                 else => return null,
             };
         } else return null;
+        p.at_resolved = .{ at[0], at[1] };
         const num = struct {
             fn get(fs: anytype, name: []const u8) ?f64 {
                 for (fs) |f| if (std.mem.eql(u8, f.name, name)) return switch (f.val) {
@@ -2117,6 +2393,7 @@ const LineParser = struct {
         var h: f64 = 0;
         var x0: f64 = undefined; // left edge
         var y_mid: f64 = 0; // the box's middle, relative to `at`
+        var label_below: ?f64 = null; // text/tex: a label= under it, this far below `at`
         if (std.mem.eql(u8, op, "text")) {
             const s = num.get(fields, "size") orelse 0.45;
             const l = num.lines(fieldStr(fields, "text") orelse "");
@@ -2124,6 +2401,31 @@ const LineParser = struct {
             h = f(l.n) * 1.2 * s + 0.4 * s;
             const al = fieldStr(fields, "align") orelse "center";
             x0 = if (al[0] == 'l') at[0] else if (al[0] == 'r') at[0] - w else at[0] - w / 2;
+            label_below = (num.get(fields, "size") orelse 0.5) * 0.9;
+        } else if (std.mem.eql(u8, op, "tex")) {
+            // MathJax sizes: about 1.15 ex a symbol, 2.3 ex a line (more for fractions and
+            // matrices); 2.2 ex is one `size`.
+            const s = num.get(fields, "size") orelse 0.5;
+            const e = texExtent(fieldStr(fields, "text") orelse "");
+            w = e.w * 1.15 / 2.2 * s + 0.1; // the ink, not the canvas's transparent padding
+            h = e.h * 2.3 / 2.2 * s;
+            x0 = at[0] - w / 2;
+            label_below = s * 0.9;
+        } else if (std.mem.eql(u8, op, "pt")) {
+            // The dot, and its label up and to the right.
+            const r = num.get(fields, "size") orelse 0.13;
+            w = 2 * r;
+            h = 2 * r;
+            x0 = at[0] - r;
+            if (fieldStr(fields, "label")) |lab| {
+                const n = f(std.unicode.utf8CountCodepoints(lab) catch lab.len);
+                const lw = n * 0.45 * 0.36 + 0.4 * 0.36;
+                const lh: f64 = 1.2 * 0.36 + 0.2 * 0.36;
+                const ly = r + 0.12;
+                w = r + 0.08 + lw + r;
+                h = @max(2 * r, ly + lh / 2 + r);
+                y_mid = (ly + lh / 2 - r) / 2;
+            }
         } else if (std.mem.eql(u8, op, "node")) {
             const s = num.get(fields, "size") orelse 0.45;
             const l = num.lines(fieldStr(fields, "text") orelse "");
@@ -2215,9 +2517,17 @@ const LineParser = struct {
         const tol = 0.05;
         const bx = p.scene.board[0] / 2;
         const by = p.scene.board[1] / 2;
-        const x1 = x0 + w;
-        const y0 = at[1] + y_mid - h / 2;
+        var x1 = x0 + w;
+        var y0 = at[1] + y_mid - h / 2;
         const y1 = at[1] + y_mid + h / 2;
+        if (label_below) |d| if (fieldStr(fields, "label")) |lab| {
+            const n = f(std.unicode.utf8CountCodepoints(lab) catch lab.len);
+            const lw = n * 0.45 * 0.36 + 0.4 * 0.36;
+            y0 = @min(y0, at[1] - d - 0.3);
+            x0 = @min(x0, at[0] - lw / 2);
+            x1 = @max(x1, at[0] + lw / 2);
+            w = x1 - x0;
+        };
         var edges: [4][]const u8 = undefined;
         var ne: usize = 0;
         if (x0 < -bx - tol) {
@@ -2244,31 +2554,66 @@ const LineParser = struct {
         return box;
     }
 
-    /// Warn when a new box lands on boxes already on the board (one warning per line,
-    /// naming up to two of them). Small touches are ignored.
+    /// A point given by another thing: a pt's position, or an anchor of a thing
+    /// whose box we know (center, top, bottom, left, right), plus the offset.
+    fn refPoint(p: *LineParser, id: []const u8, anchor: []const u8, off: Vec3) ?Vec3 {
+        const e = p.scene.names.get(id) orelse return null;
+        if (e.pos) |pos| return .{ pos[0] + off[0], pos[1] + off[1], off[2] };
+        const b = e.box orelse return null;
+        const cx = (b[0] + b[2]) / 2;
+        const cy = (b[1] + b[3]) / 2;
+        const xy: [2]f64 = if (anchor.len == 0 or std.mem.eql(u8, anchor, "center")) .{ cx, cy } //
+            else if (std.mem.eql(u8, anchor, "top")) .{ cx, b[3] } //
+            else if (std.mem.eql(u8, anchor, "bottom")) .{ cx, b[1] } //
+            else if (std.mem.eql(u8, anchor, "left")) .{ b[0], cy } //
+            else if (std.mem.eql(u8, anchor, "right")) .{ b[2], cy } //
+            else return null;
+        return .{ xy[0] + off[0], xy[1] + off[1], off[2] };
+    }
+
+    /// Warn when a new box lands on boxes already on the board (or the title), giving
+    /// both boxes (one warning per line, naming up to two). Small touches are ignored.
+    /// When the board is crowded, suggest a bigger one.
     fn lintOverlap(p: *LineParser, name: []const u8, b: [4]f64) Error!void {
         var hits: std.ArrayList(u8) = .empty;
         var n: usize = 0;
-        var ix: [4]f64 = undefined;
+        var area: f64 = (b[2] - b[0]) * (b[3] - b[1]); // what's on the board, roughly
+        const Other = struct { k: []const u8, op: []const u8, box: [4]f64 };
+        var others: std.ArrayList(Other) = .empty;
         for (p.scene.names.keys(), p.scene.names.values()) |k, e| {
             const o = e.box orelse continue;
-            if (std.mem.eql(u8, k, name)) continue;
-            const x0 = @max(b[0], o[0]);
-            const y0 = @max(b[1], o[1]);
-            const x1 = @min(b[2], o[2]);
-            const y1 = @min(b[3], o[3]);
+            if (std.mem.eql(u8, k, name) or e.hidden) continue;
+            area += (o[2] - o[0]) * (o[3] - o[1]);
+            try others.append(p.arena, .{ .k = k, .op = e.op, .box = o });
+        }
+        if (!std.mem.eql(u8, name, "the title")) if (p.scene.titleBox()) |tb|
+            try others.append(p.arena, .{ .k = "the title", .op = "title", .box = tb });
+        for (others.items) |o| {
+            const x0 = @max(b[0], o.box[0]);
+            const y0 = @max(b[1], o.box[1]);
+            const x1 = @min(b[2], o.box[2]);
+            const y1 = @min(b[3], o.box[3]);
             if (x1 <= x0 or y1 <= y0) continue;
             if (x1 - x0 < 0.1 or y1 - y0 < 0.1) continue; // touching edges is fine
-            if (n == 0) ix = .{ x0, y0, x1, y1 };
             n += 1;
             if (n <= 2) {
                 if (hits.items.len > 0) try hits.appendSlice(p.arena, ", ");
-                try hits.print(p.arena, "'{s}' ({s})", .{ if (k[0] == '_') "unnamed" else k, e.op });
+                const who = if (std.mem.eql(u8, o.k, "the title")) "the title" else if (o.k[0] == '_') try std.fmt.allocPrint(p.arena, "an unnamed {s}", .{o.op}) else try std.fmt.allocPrint(p.arena, "'{s}' ({s})", .{ o.k, o.op });
+                try hits.print(p.arena, "{s} [x {d:.1}..{d:.1}, y {d:.1}..{d:.1}]", .{ who, o.box[0], o.box[2], o.box[1], o.box[3] });
             }
         }
         if (n == 0) return;
         const more = if (n > 2) try std.fmt.allocPrint(p.arena, " and {d} more", .{n - 2}) else "";
-        try p.warn("{s}: overlaps {s}{s} around x {d:.1}..{d:.1}, y {d:.1}..{d:.1}; move one of them", .{ p.op.name, hits.items, more, ix[0], ix[2], ix[1], ix[3] });
+        const bw = p.scene.board[0];
+        const bh = p.scene.board[1];
+        const crowded = area > 0.4 * bw * bh;
+        const fix = if (crowded and bw < board_max[0]) blk: {
+            const nw = @min(board_max[0], @round(bw * 1.5));
+            const nh = @min(board_max[1], @round(bh * 1.5));
+            break :blk try std.fmt.allocPrint(p.arena, "; the board is crowded (things cover about {d:.0}% of it): move one, shrink them (size=), `clear` first, or enlarge the board: `board {d},{d}` gives {d:.1}x the room", .{ 100 * area / (bw * bh), nw, nh, nw * nh / (bw * bh) });
+        } else "; move one of them, or shrink them (size=)";
+        const self = if (std.mem.eql(u8, name, "the title")) "title" else p.op.name;
+        try p.warn("{s}: [x {d:.1}..{d:.1}, y {d:.1}..{d:.1}] overlaps {s}{s}{s}", .{ self, b[0], b[2], b[1], b[3], hits.items, more, fix });
     }
 
     fn lookup(p: *LineParser, name: []const u8) Error!Entity {
@@ -3050,10 +3395,10 @@ test "strings with escapes and spaces" {
 test "tex strings keep backslashes; text strings unescape" {
     try expectOut(
         \\tex 0,0 "\frac{a}{b} \neq \nabla \\ x"
-        \\text 0,0 "one\ntwo \alpha \"q\""
+        \\text 0,3 "one\ntwo \alpha \"q\""
     ,
         \\{"op":"tex","id":"_1","line":1,"par":false,"dur":0.6,"at":[0,0,0],"text":"\\frac{a}{b} \\neq \\nabla \\\\ x"}
-        \\{"op":"text","id":"_2","line":2,"par":false,"dur":0.5,"at":[0,0,0],"text":"one\ntwo \\alpha \"q\""}
+        \\{"op":"text","id":"_2","line":2,"par":false,"dur":0.5,"at":[0,3,0],"text":"one\ntwo \\alpha \"q\""}
         \\
     );
 }
@@ -3200,12 +3545,65 @@ test "overlap lint: boxes that land on each other; moved things are forgotten" {
         \\m: text -2.6,0 "ok"
     ,
         \\{"op":"code","id":"c","line":1,"par":false,"dur":0.6,"at":[-2,0,0],"text":"int x = 1;"}
-        \\{"op":"diag","level":"warning","line":2,"msg":"text: overlaps 'c' (code) around x -1.5..-0.5, y -0.4..0.4; move one of them"}
+        \\{"op":"diag","level":"warning","line":2,"msg":"text: [x -1.5..-0.5, y -0.4..0.4] overlaps 'c' (code) [x -3.5..-0.5, y -0.4..0.4]; move one of them, or shrink them (size=)"}
         \\{"op":"text","id":"n","line":2,"par":false,"dur":0.5,"at":[-1,0,0],"text":"note"}
         \\{"op":"move","line":3,"par":false,"dur":0.6,"target":"c","to":[-2,3,0]}
         \\{"op":"text","id":"m","line":4,"par":false,"dur":0.5,"at":[-2.6,0,0],"text":"ok"}
         \\
     );
+}
+
+test "overlap lint: formulas, the title, point labels and placed-by-reference text" {
+    const got = try runLines(
+        \\title "A rather long title for the board"
+        \\t1: text 0,3.9 "under the title"
+        \\f: tex -3,0 "\frac{d}{dx}\,x^n = n\,x^{n-1}" size=0.8
+        \\t2: text -2.2,0 "rule"
+        \\A: pt 3,-2 label="the point A"
+        \\t3: text 4.2,-1.75 "note"
+        \\t4: text A.top+0,1 "above A, clear"
+        \\t5: text A.top+0.9,0.25 "on A's label"
+        \\m: tex 3,2 "\begin{pmatrix}1&2\\\\3&4\end{pmatrix}" size=0.6
+        \\t6: text 6.5,0 "clear"
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(has(got, "\"line\":2,\"msg\":\"text: [x -1.6..1.6, y 3.5..4.3] overlaps the title [x -4.7..4.7, y 3.5..4.2]"));
+    try testing.expect(has(got, "\"line\":4,\"msg\":\"text: [x -2.7..-1.7, y -0.4..0.4] overlaps 'f' (tex) [x -5.3..-0.7, y -0.8..0.8]"));
+    try testing.expect(has(got, "\"line\":6,\"msg\":\"text: ["));
+    try testing.expect(has(got, "overlaps 'A' (pt)"));
+    try testing.expect(!has(got, "\"line\":7,\"msg\""));
+    try testing.expect(has(got, "\"line\":8,\"msg\":\"text: ["));
+    try testing.expect(!has(got, "\"line\":9,\"msg\""));
+    try testing.expect(!has(got, "\"line\":10,\"msg\""));
+}
+
+test "overlap lint: a crowded board gets a bigger-board hint" {
+    const got = try runLines(
+        \\a: table 0,1 "column one|column two|column three" "1|2|3" "4|5|6" "7|8|9" size=1
+        \\b: code 0,-1 lang=c <<END
+        \\int main(void) { return compute_everything_here(1, 2, 3); }
+        \\int more(void) { return compute_everything_here(4, 5, 6); }
+        \\END
+    , .vcl);
+    defer testing.allocator.free(got);
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(std.mem.indexOf(u8, got, "the board is crowded") != null);
+    try testing.expect(std.mem.indexOf(u8, got, "`board 24,14` gives 2.3x the room") != null);
+}
+
+test "texExtent: fractions stack, matrices grow" {
+    const a = texExtent("x^2");
+    try testing.expect(a.w > 1.4 and a.w < 2 and a.h < 1.5);
+    const f = texExtent("\\frac{a+b}{2}");
+    try testing.expect(f.h >= 2 and f.w > 3 and f.w < 5);
+    const m = texExtent("\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}");
+    try testing.expect(m.h >= 1.8 and m.w > 4);
 }
 
 test "overlap lint: stacked bits rows that only touch are fine" {
@@ -3216,8 +3614,8 @@ test "overlap lint: stacked bits rows that only touch are fine" {
     , .vcl);
     defer testing.allocator.free(got);
     errdefer std.debug.print("{s}", .{got});
-    try testing.expect(std.mem.indexOf(u8, got, "\"line\":2,\"msg\":\"bits: overlaps") == null);
-    try testing.expect(std.mem.indexOf(u8, got, "\"line\":3,\"msg\":\"bits: overlaps 'b'") != null); // b's labels reach down to it
+    try testing.expect(std.mem.indexOf(u8, got, "\"line\":2,\"msg\":\"bits: [") == null);
+    try testing.expect(std.mem.indexOf(u8, got, "\"line\":3,\"msg\":\"bits: [x -2.2..2.2, y -1.9..-0.8] overlaps 'b' (bits)") != null); // b's labels reach down to it
 }
 
 test "group needs name and reparents" {
@@ -3725,7 +4123,7 @@ test "axis labels that run off the board, or into other charts" {
     try testing.expect(has(got, "\"line\":1,\"msg\":\"axes: the xlabel \\\"training samples per second\\\" runs off the right of the board"));
     try testing.expect(has(got, "\"line\":3,\"msg\":\"axes: the ylabel \\\"energy\\\" runs off the board"));
     try testing.expect(!has(got, "\"line\":5,\"msg\""));
-    try testing.expect(has(got, "\"line\":6,\"msg\":\"text: overlaps 'ok' (axes)"));
+    try testing.expect(has(got, "\"line\":6,\"msg\":\"text: [x 4.5..5.5, y -0.4..0.4] overlaps 'ok' (axes)"));
     try testing.expect(!has(got, "\"line\":9,\"msg\""));
     try testing.expect(has(got, "\"line\":10,\"msg\":\"axes: these axes land on the xlabel of 'l'"));
 }
@@ -3801,6 +4199,48 @@ test "contour and step plots are sampled" {
     try testing.expectEqualStrings(
         \\{"op":"diag","level":"error","line":4,"msg":"contour: \"1\" is constant or undefined over this range: no levels to draw"}
     , lines.next().?);
+}
+
+test "questions: match, order, fill are shaped for the clients" {
+    const got = try runLines(
+        \\q1: match "Match them." "derivative|rate of change" "integral | area under" extra="slope|chord"
+        \\q2: order "In order." "Compute the gradient" "Step against it" "Repeat"
+        \\q3: fill "Complete it." "V = [I|P|Q] × [R|C], so [x] stays."
+        \\match "M" "a|b" "c"
+        \\match "M" "a|b" "c|b"
+        \\order "O" "a" "b" "a"
+        \\fill "F" "no blanks here"
+        \\fill "F" "[a|a]"
+        \\t: text 0,0 "Compute the gradient, then step against it, and repeat."
+        \\order "Steps?" "compute the gradient" "step against it" "repeat"
+        \\order "Steps?" "compute the gradient" "step against it" "repeat" hide=t
+        \\u: text 0,-2 "Ohm: V = I R"
+        \\fill "Ohm?" "V = [I|P] R"
+        \\v: table 4,2 "term|meaning" "mass|kilograms" "time|seconds"
+        \\match "Units?" "mass|kilograms" "time|seconds" "length|metres"
+        \\fill "Long?" "It is [the steepest direction of increase of the function|up|down]."
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(has(got, "{\"op\":\"match\",\"id\":\"q1\",\"line\":1,\"par\":false,\"dur\":0,\"q\":\"Match them.\",\"pairs\":[[\"derivative\",\"rate of change\"],[\"integral\",\"area under\"]],\"extra\":[\"slope\",\"chord\"]}"));
+    try testing.expect(has(got, "{\"op\":\"order\",\"id\":\"q2\",\"line\":2,\"par\":false,\"dur\":0,\"q\":\"In order.\",\"items\":[\"Compute the gradient\",\"Step against it\",\"Repeat\"]}"));
+    try testing.expect(has(got, "\"op\":\"fill\",\"id\":\"q3\""));
+    try testing.expect(has(got, "\"parts\":[\"V = \",\" × \",\", so [x] stays.\"],\"blanks\":[[\"I\",\"P\",\"Q\"],[\"R\",\"C\"]]"));
+    try testing.expect(has(got, "\"line\":4,\"msg\":\"match: \\\"c\\\" needs a | between the two sides"));
+    try testing.expect(has(got, "\"line\":5,\"msg\":\"match: \\\"b\\\" is on the right twice"));
+    try testing.expect(has(got, "\"line\":6,\"msg\":\"order: \\\"a\\\" is listed twice"));
+    try testing.expect(has(got, "\"line\":7,\"msg\":\"fill: no blanks"));
+    try testing.expect(has(got, "\"line\":8,\"msg\":\"fill: blank 1 lists \\\"a\\\" twice"));
+    try testing.expect(has(got, "\"line\":10,\"msg\":\"order: its steps are on the board in order (in t)"));
+    try testing.expect(!has(got, "\"line\":11,\"msg\":\"order: its steps"));
+    try testing.expect(has(got, "\"line\":13,\"msg\":\"fill: its answer is on the board"));
+    try testing.expect(has(got, "\"line\":15,\"msg\":\"match: 2 of its 3 pairs are on the board together (in v)"));
+    try testing.expect(has(got, "\"line\":16,\"msg\":\"fill: in blank 1 the right option is much the longest"));
 }
 
 test "questions: quiz, pick, estimate, recall; answers are checked" {

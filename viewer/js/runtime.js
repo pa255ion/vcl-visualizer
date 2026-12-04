@@ -30,7 +30,7 @@ const DRAWABLE = new Set(['line', 'arrow', 'path', 'poly', 'rect', 'circle', 'an
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2] ?? 0);
 const isRef = (p) => p && !Array.isArray(p) && typeof p === 'object';
 const DEG = Math.PI / 180;
-const QUESTIONS = new Set(['quiz', 'pick', 'estimate', 'recall']);
+const QUESTIONS = new Set(['quiz', 'pick', 'estimate', 'recall', 'match', 'order', 'fill']);
 /** A step starts at each sentence (a `say` without `&`) and each question. */
 const startsStep = (c) => (c.op === 'say' && !c.par) || QUESTIONS.has(c.op);
 /** Not replayed when jumping past them: talk, pauses and questions. */
@@ -330,6 +330,10 @@ export class Runtime {
     }
     const card = new QuestionCard(this, cmd, {
       done: (r) => {
+        // The learner's reasoning, typed beside the card (live sessions; see main.js).
+        const reason = !r.skipped && this.takeReason?.();
+        if (reason) r.reason = reason;
+        this.onQuestion?.(null);
         this.unhide();
         this.results.set(cmd, r);
         if (!r.skipped) {
@@ -347,6 +351,10 @@ export class Runtime {
           ...(cmd.op === 'pick' ? { ids: cmd.ids, answer: cmd.answer } : {}),
           ...(cmd.op === 'estimate' ? { answer: cmd.answer, unit: cmd.unit } : {}),
           ...(cmd.op === 'recall' ? { answer: cmd.answer } : {}),
+          ...(cmd.op === 'match' ? { pairs: cmd.pairs, ...(cmd.extra ? { extra: cmd.extra } : {}) } : {}),
+          ...(cmd.op === 'order' ? { items: cmd.items } : {}),
+          ...(cmd.op === 'fill' ? { parts: cmd.parts, blanks: cmd.blanks } : {}),
+          ...(r.reason ? { reason: r.reason } : {}),
         });
       },
       onContinue: () => {
@@ -372,9 +380,11 @@ export class Runtime {
       },
     });
     this.question = card;
+    this.onQuestion?.(cmd);
   }
 
   closeQuestion() {
+    if (this.question && !this.question.answered) this.onQuestion?.(null);
     this.unhide();
     this.question?.dispose();
     this.question = null;

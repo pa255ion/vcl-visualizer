@@ -126,6 +126,9 @@ answer given as a *guess* should come back later.
 | `estimate` | applying a formula, sense of magnitude | make the range wide enough that the answer isn't guessable from its middle |
 | `quiz` | misconceptions, choosing between ideas | distractors must be plausible |
 | `pick` | locating a part in a diagram | the answer must not be labelled on the board |
+| `order` | procedures, derivations, a chain of reasoning | 3–6 steps; each step must be distinguishable without the others |
+| `match` | terms and meanings, causes and effects, parts and roles | add `extra=` decoys so the last pair isn't free |
+| `fill` | a key formula or definition, word by word | wrong options must be plausible slips, not nonsense |
 
 **Recall cards: one fact per card.** A card whose answer has three clauses is
 three cards. The learner self-rates `recall`, and a long answer invites "I

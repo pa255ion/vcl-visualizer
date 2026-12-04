@@ -16,7 +16,7 @@
 </head>
 <body>
   <header id="bar">
-    <span class="brand"><i class="logo"></i>VCL</span>
+    <a class="brand" href="home.html" title="Home: lessons, sessions, notes to revisit"><i class="logo"></i>VCL</a>
     <span id="status" data-state="connecting">connecting…</span>
     <form id="ask-form" hidden>
       <input id="ask" placeholder="Ask the teacher…" autocomplete="off" enterkeyhint="send">
@@ -24,7 +24,7 @@
     </form>
     <span class="spacer"></span>
     <a id="headset" class="btn ghost" href="quest.html" hidden title="Connect a Quest headset to this server">Headset</a>
-    <button id="tutor-btn" class="ghost off" hidden title="The tutor: session, notes, transcript, model" aria-expanded="false">Tutor</button>
+    <button id="tutor-btn" class="ghost" data-state="off" hidden title="The tutor: session, notes, transcript, model" aria-expanded="false"><i class="dot"></i>Tutor</button>
     <button id="toggle-editor" class="ghost" title="Lessons and the editor">Editor</button>
     <button id="settings-btn" class="ghost icon" title="Scene, sound and voice" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.2 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
@@ -66,6 +66,7 @@
       <p class="muted">Or start both together with <code>tools/live.sh</code>.</p>
     </section>
     <div id="t-on" hidden>
+      <div id="t-live" class="t-live"><i class="dot"></i><span id="t-live-text"></span></div>
       <section>
         <h3>Session</h3>
         <div class="t-session">
@@ -76,7 +77,10 @@
           </span>
         </div>
         <ul id="t-sessions" class="t-list" hidden></ul>
-        <small id="t-path" class="muted path" title="Where this session's files are"></small>
+        <details id="t-origin" class="t-origin">
+          <summary>Find this session later</summary>
+          <dl id="t-origin-list"></dl>
+        </details>
       </section>
       <section>
         <h3>Notes <small class="muted">kept by the teacher while teaching</small></h3>
@@ -108,6 +112,10 @@
       <small id="doc-path" class="muted path"></small>
       <div id="doc-body"></div>
     </div>
+  </div>
+
+  <div id="reason" hidden>
+    <textarea id="reason-text" rows="2" placeholder="Why? Your reasoning (optional): the teacher reads it with your answer."></textarea>
   </div>
 
   <div id="dock" hidden>

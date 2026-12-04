@@ -224,9 +224,9 @@ namespace Vcl
         public bool Stepping;
         int saysInBurst;
 
-        static readonly HashSet<string> Questions = new HashSet<string> { "quiz", "pick", "estimate", "recall" };
+        public static readonly HashSet<string> Questions = new HashSet<string> { "quiz", "pick", "estimate", "recall", "match", "order", "fill" };
         /// <summary>Not replayed when jumping past them: talk, pauses and questions.</summary>
-        static readonly HashSet<string> Quiet = new HashSet<string> { "say", "point", "wait", "quiz", "pick", "estimate", "recall" };
+        static readonly HashSet<string> Quiet = new HashSet<string>(Questions) { "say", "point", "wait" };
         /// <summary>A step starts at each sentence (a `say` without `&`) and each question.</summary>
         static bool StartsStep(Cmd c) => (c.Op == "say" && !c.Par) || Questions.Contains(c.Op);
 
@@ -398,7 +398,7 @@ namespace Vcl
                     ["id"] = cmd.Id, ["line"] = (double)cmd.Line, ["kind"] = cmd.Op, ["q"] = cmd.Str("q"),
                     ["given"] = r.Given, ["correct"] = r.Correct, ["skipped"] = r.Skipped,
                 };
-                foreach (var k in new[] { "options", "ids", "answer", "unit", "predict", "from" }) if (cmd.Has(k)) a[k] = cmd[k];
+                foreach (var k in new[] { "options", "ids", "answer", "unit", "predict", "from", "pairs", "extra", "items", "parts", "blanks" }) if (cmd.Has(k)) a[k] = cmd[k];
                 if (r.Confidence != null) a["confidence"] = r.Confidence;
                 OnAnswer?.Invoke(a);
             }, () =>
@@ -433,7 +433,7 @@ namespace Vcl
 
         /// <summary>The steps of this lesson's questions (predictions left out: they come before the teaching).</summary>
         public List<int> QuestionSteps =>
-            History.Where(h => !h.instant && (h.cmd.Op == "quiz" || h.cmd.Op == "pick" || h.cmd.Op == "estimate" || h.cmd.Op == "recall") && !h.cmd.Bool("predict"))
+            History.Where(h => !h.instant && Questions.Contains(h.cmd.Op) && !h.cmd.Bool("predict"))
                 .Select(h => h.step).Distinct().OrderBy(n => n).ToList();
 
         public bool Practice()

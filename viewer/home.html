@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VCL Home</title>
+<style>
+  :root {
+    --bg: #0b0f16; --panel: #111823; --panel2: #0e141d; --line: #26324a; --line2: #34445e; --fg: #e8edf3; --muted: #8796ab;
+    --accent: #7fe3ff; --accent2: #b58cff; --ok: #66bb6a; --warn: #ffa726; --err: #ef5350;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1200px 600px at 70% -10%, #142033 0, var(--bg) 60%) fixed, var(--bg); color: var(--fg);
+    font: 14px/1.5 Inter, "Segoe UI", system-ui, sans-serif; }
+  a { color: inherit; }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 16px 56px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; letter-spacing: .14em; font-size: 16px; text-decoration: none; }
+  .logo { width: 22px; height: 22px; border-radius: 7px; display: inline-block;
+    background: conic-gradient(from 210deg, var(--accent), var(--accent2), #ff7ac6, var(--accent)); box-shadow: 0 0 12px #7fe3ff66; }
+  .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; padding: 3px 11px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel2); color: var(--muted); white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #56637a; flex: none; }
+  [data-state="live"] .dot, [data-state="ready"] .dot { background: var(--ok); box-shadow: 0 0 6px #66bb6a99; }
+  [data-state="idle"] .dot { background: var(--warn); }
+  [data-state="thinking"] .dot { background: var(--accent2); animation: pulse 1s ease-in-out infinite; }
+  [data-state="off"] .dot, [data-state="offline"] .dot { background: #56637a; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 5px #b58cff33; transform: scale(1.2); } }
+  .btn { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 6px 12px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: linear-gradient(180deg, #24627a, #1a4a5c); border-color: #2c7d96; }
+  .btn.small { padding: 3px 9px; font-size: 12px; border-radius: 8px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; }
+  .card { background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 14px; padding: 16px; min-width: 0; }
+  .card h2 { margin: 0 0 10px; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; gap: 8px; }
+  .card h2 .count { font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted); }
+  .span-4 { grid-column: span 4; } .span-5 { grid-column: span 5; } .span-6 { grid-column: span 6; } .span-7 { grid-column: span 7; } .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
+  @media (max-width: 900px) { .grid > * { grid-column: span 12 !important; } }
+  .muted { color: var(--muted); }
+  .hero { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .hero .what { flex: 1; min-width: 220px; }
+  .hero strong { font-size: 18px; display: block; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  pre.cmd { background: #0b1018; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font: 12px ui-monospace, monospace; overflow-x: auto; user-select: all; }
+  form.ask { display: flex; gap: 8px; margin-top: 12px; }
+  form.ask input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: #0b1018; border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; }
+  form.ask input:focus { outline: none; border-color: var(--accent); }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list li { padding: 9px 0; border-bottom: 1px solid #ffffff0a; display: flex; gap: 10px; align-items: flex-start; }
+  ul.list li:last-child { border-bottom: 0; }
+  ul.list .main { flex: 1; min-width: 0; }
+  ul.list .main > span { display: block; overflow-wrap: anywhere; }
+  ul.list small { color: var(--muted); font-size: 12px; }
+  ul.list .side { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .scroll { max-height: 420px; overflow: auto; margin-right: -6px; padding-right: 6px; }
+  .tag { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px;
+    background: #253145; color: var(--fg); flex: none; margin-top: 2px; }
+  .tag.revisit { background: #5a4313; color: #ffd27a; } .tag.misconception { background: #5a1d1d; color: #ff9a98; }
+  .tag.next { background: #1a3e52; color: var(--accent); } .tag.solid { background: #1e4421; color: #9be29e; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .filters button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .lessons { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+  .lesson { display: block; text-decoration: none; padding: 12px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line);
+    transition: border-color .15s, transform .15s; min-height: 70px; }
+  .lesson:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .lesson b { display: block; font-size: 13.5px; font-weight: 600; }
+  .lesson small { color: var(--muted); font-size: 12px; display: block; margin-top: 3px; }
+  .group { margin: 14px 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tool { display: flex; flex-direction: column; gap: 3px; text-decoration: none; padding: 12px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); }
+  .tool:hover { border-color: var(--accent); }
+  .tool b { font-size: 13.5px; font-weight: 600; }
+  .tool small { color: var(--muted); font-size: 12px; }
+  .stats { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 10px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat small { color: var(--muted); font-size: 12px; }
+  .modal { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: #0009; padding: 16px; }
+  .modal[hidden] { display: none; }
+  .sheet { width: min(780px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; gap: 6px;
+    padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line2); box-shadow: 0 8px 28px #0008; }
+  .sheet header { margin: 0; gap: 6px; flex-wrap: nowrap; }
+  .sheet header strong { overflow-wrap: anywhere; flex: 1; }
+  .path { font: 11px ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
+  #doc-body { flex: 1; min-height: 120px; overflow: auto; padding: 4px 18px 14px; border-radius: 8px; background: #0b1018; border: 1px solid var(--line); line-height: 1.6; overflow-wrap: anywhere; }
+  #doc-body h1 { font-size: 20px; margin: 14px 0 6px; } #doc-body h2 { font-size: 16px; margin: 18px 0 6px; color: var(--accent); }
+  #doc-body ul, #doc-body ol { padding-left: 22px; } #doc-body code { font: 12.5px ui-monospace, monospace; background: #1a2333; padding: 1px 5px; border-radius: 4px; }
+  #doc-body pre.code { background: #111823; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; overflow: auto; }
+  #doc-body pre.code code { background: none; padding: 0; white-space: pre; }
+  #doc-body .math svg { vertical-align: middle; } #doc-body .math.display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <a class="brand" href="home.html"><i class="logo"></i>VCL</a>
+    <span id="server" class="pill" data-state="offline"><i class="dot"></i><span>connecting…</span></span>
+    <span id="tutor-pill" class="pill" data-state="off"><i class="dot"></i><span>tutor: checking…</span></span>
+    <span class="spacer"></span>
+    <a class="btn" id="headset" href="quest.html" hidden>Headset</a>
+    <a class="btn primary" href="./">Open the board ▸</a>
+  </header>
+
+  <div class="grid">
+    <!-- The tutor: what's going on now -->
+    <section class="card span-7" id="now">
+      <h2>Tutor</h2>
+      <div id="tutor-off">
+        <p style="margin:0 0 4px"><strong style="font-size:17px">No tutor is connected</strong></p>
+        <p class="muted" style="margin:0">Start the server and Claude together on this computer:</p>
+        <pre class="cmd">tools/live.sh --effort low</pre>
+        <p class="muted" style="margin:0">Lessons, the editor and practice work without it.</p>
+      </div>
+      <div id="tutor-on" hidden>
+        <div class="hero">
+          <div class="what">
+            <small class="muted" id="t-via"></small>
+            <strong id="t-title"></strong>
+            <small class="muted" id="t-meta"></small>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><b id="st-turns">0</b><small>turns</small></div>
+          <div class="stat"><b id="st-notes">0</b><small>notes</small></div>
+          <div class="stat"><b id="st-review">0</b><small>to revisit, all sessions</small></div>
+          <div class="stat"><b id="st-sessions">0</b><small>sessions</small></div>
+        </div>
+        <form class="ask" id="ask"><input id="ask-text" placeholder="Ask the teacher something, then watch the board…" autocomplete="off"><button class="btn primary">Ask ▸</button></form>
+        <div class="actions">
+          <button class="btn small" id="t-summary">Write study notes</button>
+          <button class="btn small" data-doc="summary">Study notes</button>
+          <button class="btn small" data-doc="notes">Notes</button>
+          <button class="btn small" data-doc="transcript">Transcript</button>
+          <button class="btn small" id="t-new">New session</button>
+        </div>
+        <details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Find this session later</summary><dl id="t-origin" style="display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px;margin:8px 0 0"></dl></details>
+      </div>
+    </section>
+
+    <!-- What to come back to -->
+    <section class="card span-5">
+      <h2>Review queue <span class="count" id="review-count"></span></h2>
+      <div class="filters" id="review-filters">
+        <button class="btn small" data-tag="todo" aria-pressed="true">to revisit</button>
+        <button class="btn small" data-tag="next" aria-pressed="false">next up</button>
+        <button class="btn small" data-tag="solid" aria-pressed="false">solid</button>
+      </div>
+      <ul class="list scroll" id="review"><li class="empty">The teacher's notes from all sessions gather here.</li></ul>
+    </section>
+
+    <!-- Lessons -->
+    <section class="card span-8">
+      <h2>Lessons <span class="count" id="lesson-count"></span></h2>
+      <div class="lessons" id="lessons"></div>
+      <div id="library"></div>
+    </section>
+
+    <!-- Sessions -->
+    <section class="card span-4">
+      <h2>Sessions <span class="count" id="session-count"></span></h2>
+      <ul class="list scroll" id="sessions"><li class="empty">Saved conversations with the tutor appear here.</li></ul>
+    </section>
+
+    <!-- Tools -->
+    <section class="card span-12">
+      <h2>Tools</h2>
+      <div class="tools">
+        <a class="tool" href="./"><b>Board</b><small>the 3D board; Ask, Tutor panel</small></a>
+        <a class="tool" href="./?editor=1"><b>Editor</b><small>write and run VCL</small></a>
+        <a class="tool" href="quest.html" id="tool-headset"><b>Headset</b><small>connect a Quest to this server</small></a>
+        <a class="tool" href="./?lesson=more-questions"><b>Question types</b><small>match, order, fill in the blanks</small></a>
+        <a class="tool" id="tool-assets" href="assets/index.json"><b>Your files</b><small id="assets-count">SVGs and 3D models</small></a>
+        <a class="tool" href="https://github.com/pa255ion/vcl-visualizer/blob/main/docs/PRIMER.md" target="_blank" rel="noopener"><b>Primer</b><small>VCL in one page</small></a>
+        <a class="tool" href="https://github.com/pa255ion/vcl-visualizer/blob/main/docs/SPEC.md" target="_blank" rel="noopener"><b>Spec</b><small>every op and key</small></a>
+        <a class="tool" href="https://github.com/pa255ion/vcl-visualizer/blob/main/docs/LESSON-DESIGN.md" target="_blank" rel="noopener"><b>Lesson design</b><small>teaching that sticks</small></a>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div id="doc" class="modal" hidden>
+  <div class="sheet">
+    <header><strong id="doc-title"></strong>
+      <button class="btn small" id="doc-source">Source</button><button class="btn small" id="doc-copy">Copy</button><button class="btn small" id="doc-save">Download</button>
+      <button class="btn small" id="doc-close" title="Close (Esc)">✕</button></header>
+    <div class="path" id="doc-path"></div>
+    <div id="doc-body"></div>
+  </div>
+</div>
+
+<script type="module" src="js/home.js"></script>
+</body>
+</html>

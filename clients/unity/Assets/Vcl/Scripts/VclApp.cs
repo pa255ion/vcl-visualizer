@@ -436,7 +436,7 @@ namespace Vcl
             float secs = (float)t.Dur / Runtime.Speed;
             if (secs < 0.05f) return; // instant: replaying or skipping
             if (op == "say") { Ambience.Duck(secs); return; }
-            if (op == "quiz" || op == "pick" || op == "estimate" || op == "recall") { Ambience.Question(); return; }
+            if (Runtime.Questions.Contains(op)) { Ambience.Question(); return; }
             if (Time.realtimeSinceStartup - lastSound < 0.09f) return;
             if (Draws.Contains(op)) Ambience.DrawSound(secs);
             else if (Pops.Contains(op)) Ambience.Pop();

@@ -79,6 +79,8 @@ const log = (...a) => console.error('[tutor]', ...a);
 // question, so starting (or restarting) the tutor leaves no empty sessions behind.
 
 const SESSIONS = path.join(DATA, 'sessions');
+/** Where this tutor runs, so a session can be found again later. */
+const ORIGIN = { host: os.hostname(), user: os.userInfo().username, pid: process.pid, cwd: process.cwd(), server: SERVER, since: new Date().toISOString() };
 let session = null;
 
 function newSession() {
@@ -114,7 +116,8 @@ function listSessions() {
   return sessionDirs().slice(0, 50).map((d) => {
     try {
       const m = JSON.parse(readFileSync(path.join(SESSIONS, d, 'session.json'), 'utf8'));
-      return { id: m.id, title: m.title, started: m.started, updated: m.updated, turns: m.turns, via: m.via, notes: m.note_count ?? 0 };
+      const has = (f) => existsSync(path.join(SESSIONS, d, f));
+      return { id: m.id, title: m.title, started: m.started, updated: m.updated, turns: m.turns, via: m.via, notes: m.note_count ?? 0, summary: has('summary.md'), dir: path.join(SESSIONS, d) };
     } catch { return null; }
   }).filter(Boolean);
 }
@@ -125,7 +128,7 @@ function saveSession() {
   mkdirSync(session.dir, { recursive: true });
   session.updated = new Date().toISOString();
   const { dir, notes, messages, ...meta } = session;
-  writeFileSync(file('session.json'), JSON.stringify({ ...meta, note_count: notes.length, model: settings.model, effort: settings.effort }, null, 2));
+  writeFileSync(file('session.json'), JSON.stringify({ ...meta, note_count: notes.length, model: settings.model, effort: settings.effort, origin: { host: ORIGIN.host, user: ORIGIN.user, cwd: ORIGIN.cwd, server: ORIGIN.server } }, null, 2));
   writeFileSync(file('notes.json'), JSON.stringify(notes));
   if (VIA === 'api' || messages.length) writeFileSync(file('messages.json'), JSON.stringify(messages));
 }
@@ -186,11 +189,14 @@ function tell(msg) { post('/tutor', JSON.stringify({ from: 'tutor', ...msg })); 
 function state() {
   return {
     kind: 'state', via: VIA, model: settings.model, effort: settings.effort, models: MODELS, efforts: EFFORTS,
-    busy, data: DATA,
+    busy, data: DATA, origin: ORIGIN,
+    // Claude Code: is the `claude` process for this session up (it starts on the first question)?
+    claude: VIA === 'claude' ? { running: !!cc, pid: cc?.proc.pid ?? null, work: WORK, resume: session.started_claude ? `cd ${shq(WORK)} && claude --resume ${session.id}` : null } : null,
     session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null },
     notes: session.notes,
   };
 }
+const shq = (s) => (/^[\w./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
 /** Files the teacher can show (the server's assets directory). */
 async function assetFiles() {
@@ -237,7 +243,7 @@ function emit(chunk) {
     // Mirror the server's parser: inside a <<TAG block nothing is a fence.
     if (blockTag) { if (line.trim() === blockTag) blockTag = null; continue; }
     // Questions we ask: their answers come back to us (and only theirs).
-    const asked = inFence && /^\s*(?:&\s*)?(?:\w+:\s*)?(quiz|pick|estimate|recall)\s+"((?:[^"\\]|\\.)*)"/.exec(line);
+    const asked = inFence && /^\s*(?:&\s*)?(?:\w+:\s*)?(quiz|pick|estimate|recall|match|order|fill)\s+"((?:[^"\\]|\\.)*)"/.exec(line);
     if (asked) askedQuestions.add(asked[2].replace(/\\(.)/g, '$1'));
     const open = inFence && /\s<<([A-Za-z_]\w*)\s*$/.exec(line);
     if (open) blockTag = open[1];
@@ -308,13 +314,26 @@ function describeAnswer(a) {
   else if (a.kind === 'quiz') what = `chose ${pick(a.given, a.options)} (${a.correct ? 'right' : `wrong; right: ${pick(a.answer, a.options)}`})`;
   else if (a.kind === 'pick') what = `pointed at ${pick(a.given, a.ids)} (${a.correct ? 'right' : `wrong; right: ${pick(a.answer, a.ids)}`})`;
   else if (a.kind === 'estimate') what = `said ${a.given}${a.unit ? ` ${a.unit}` : ''} (${a.correct ? 'close enough' : 'off'}; the answer is ${a.answer})`;
+  else if (a.kind === 'match') {
+    const rights = [...a.pairs.map((p) => p[1]), ...(a.extra ?? [])];
+    const wrong = a.pairs.map((p, i) => [p, a.given[i]]).filter(([, g], i) => g !== i + 1)
+      .map(([p, g]) => `"${p[0]}" with "${rights[g - 1]}" (right: "${p[1]}")`);
+    what = wrong.length ? `matched ${wrong.join(', ')}; the other ${a.pairs.length - wrong.length} of ${a.pairs.length} pairs were right` : 'matched every pair right';
+  } else if (a.kind === 'order') {
+    const seq = (ns) => ns.map((n) => `"${a.items[n - 1]}"`).join(' → ');
+    what = a.correct ? `put the steps in the right order` : `put the steps as ${seq(a.given)} (right: ${seq(a.items.map((_, i) => i + 1))})`;
+  } else if (a.kind === 'fill') {
+    const filled = (pick) => a.parts.map((p, i) => p + (i < a.blanks.length ? `[${a.blanks[i][pick(i) - 1]}]` : '')).join('');
+    what = a.correct ? `filled every blank right: "${filled(() => 1)}"` : `wrote "${filled((i) => a.given[i])}" (right: "${filled(() => 1)}")`;
+  }
   else what = a.correct ? 'says they knew it' : "says they didn't know it";
   const notes = [
     a.predict ? 'it was a prediction before teaching (a wrong guess is fine)' : '',
     a.confidence ? `they said they were ${{ guess: 'guessing', fairly: 'fairly sure', sure: 'sure' }[a.confidence]}` : '',
     a.from ? `it reviewed lesson ${a.from}` : '',
   ].filter(Boolean).join('; ');
-  return `To your ${a.kind} "${a.q}", the learner ${what}${notes ? ` (${notes})` : ''}.`;
+  const why = a.reason && !a.skipped ? ` Their reasoning, in their words: "${a.reason.replace(/\s+/g, ' ').trim()}"` : '';
+  return `To your ${a.kind} "${a.q}", the learner ${what}${notes ? ` (${notes})` : ''}.${why}`;
 }
 
 // ───────────── the Tutor panel (and terminal commands) ─────────────
@@ -323,7 +342,8 @@ function panel(m) {
   switch (m.cmd) {
     case 'hello': tell(state()); break;
     case 'sessions': tell({ kind: 'sessions', list: listSessions(), current: session.id }); break;
-    case 'get': sendDoc(m.what); break;
+    case 'get': sendDoc(m.what, m.id); break;
+    case 'review': tell({ kind: 'review', notes: reviewNotes() }); break;
     case 'new': enqueue({ kind: 'control', run: () => startNew() }); break;
     case 'resume': enqueue({ kind: 'control', run: () => resume(m.id) }); break;
     case 'summary': enqueue({ kind: 'summary' }); break;
@@ -332,12 +352,30 @@ function panel(m) {
   }
 }
 
-function sendDoc(what) {
+/** A session's document (this session's, or an earlier one's by id). */
+function sendDoc(what, id) {
   const name = { transcript: 'transcript.md', notes: 'notes.md', summary: 'summary.md' }[what];
   if (!name) return;
+  const s = id && id !== session.id ? loadSession(id) : session;
+  if (!s) { tell({ kind: 'error', text: `no session ${id}` }); return; }
+  const where = path.join(s.dir, name);
   let text = '';
-  try { text = readFileSync(file(name), 'utf8'); } catch { /* not written yet */ }
-  tell({ kind: 'doc', what, title: session.title, path: session.title ? file(name) : null, text });
+  try { text = readFileSync(where, 'utf8'); } catch { /* not written yet */ }
+  tell({ kind: 'doc', what, id: s.id, title: s.title, path: s.title ? where : null, text });
+}
+
+/** Everything noted to come back to, across sessions, newest first. */
+function reviewNotes() {
+  const out = [];
+  for (const d of sessionDirs().slice(0, 100)) {
+    const dir = path.join(SESSIONS, d);
+    let meta, notes;
+    try { meta = JSON.parse(readFileSync(path.join(dir, 'session.json'), 'utf8')); notes = JSON.parse(readFileSync(path.join(dir, 'notes.json'), 'utf8')); } catch { continue; }
+    for (const n of notes) out.push({ ...n, session: meta.id, title: meta.title });
+  }
+  // The current session's notes may not be saved yet.
+  if (session.title && !out.some((n) => n.session === session.id)) for (const n of session.notes) out.push({ ...n, session: session.id, title: session.title });
+  return out.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
 function startNew() {
@@ -395,7 +433,7 @@ async function pump() {
       if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
       const files = await assetFiles();
       if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
-      content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.` });
+      content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.${/Their reasoning/.test(q) ? ' Respond to their reasoning itself: say what in it is sound, and name the step where it goes wrong, if it does.' : ''}` });
       const about = item.kind === 'ask' ? q : session.title;
       const { text, errors } = await turn(content, { about });
       if (text.trim()) transcript('Tutor', text);
@@ -551,11 +589,14 @@ function claudeProcess() {
   proc.on('close', (code) => {
     if (cc !== me) return; // stopped on purpose
     cc = null;
+    tell(state());
     log(`claude exited (${code})${me.stderr.trim() ? `: ${me.stderr.trim()}` : ''}`);
     me.onEvent({ type: 'closed' });
   });
   log(`Claude Code: ${session.started_claude ? 'resuming' : 'new'} session ${session.id} (${settings.model}, effort ${settings.effort})`);
-  return (cc = me);
+  cc = me;
+  setTimeout(() => tell(state()), 0);
+  return me;
 }
 
 async function claudeTurn(userContent, onText) {

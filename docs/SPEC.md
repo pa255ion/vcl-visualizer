@@ -284,22 +284,32 @@ refer to it.
 | `pick` | `S ID…` | the learner points at the right thing on the board: the question, then 2–12 entities, parts or pins (`n.L1`, `g.r2c3`, table rows `t.R2`, code lines `c.L3`, points `s.P3`, `f.E1`, part pins `R1.a`), each marked with a number. `answer=N` (or `N,N`) as for `quiz`. `explain=S` |
 | `estimate` | `S R` | a slider over the range: `answer=N` is the right value, `tol=N` how close counts as right (default 5% of the range), `step=N` the slider's step, `unit=S`. `explain=S` |
 | `recall` | `S S` | a flashcard: the prompt, then the answer, shown when the learner asks; they say themselves whether they knew it. `explain=S` |
+| `match` | `S S…` | pair them up: the question, then 2–8 pairs written `"left\|right"`, right-hand sides all different. The card shows both columns shuffled; the learner presses a left item, then its partner. `extra="x\|y"`: right-hand decoys that match nothing (10 right-hand items at most). `explain=S` |
+| `order` | `S S…` | put them in sequence: the question, then 3–8 steps **in the right order** (shown shuffled, never already in order); the learner presses them first to last. For procedures, derivations and chains of reasoning. `explain=S` |
+| `fill` | `S S` | fill in the blanks: the question, then a text with 1–6 blanks written `[right\|wrong\|wrong]` (the right option first; 2–6 options, shown shuffled). `[x]` without a `\|` stays as text. `explain=S` |
 
 ```
 q1: quiz "What does the derivative measure?" "The area under the curve" "The slope at a point" answer=2 explain="It is the rate of change."
 pick "Which layer has the most neurons?" n.L0 n.L1 n.L2 answer=1
 estimate "Roughly what is e?" 2..3.5 answer=2.718 tol=0.05
 recall "State Ohm's law." "V = I R: voltage is current times resistance."
+match "Match each quantity to its unit." "charge|coulomb" "current|ampere" "resistance|ohm" extra="volt|watt"
+order "Order the steps of one gradient-descent update." "Compute the loss" "Backpropagate the gradient" "Step the weights against it" "Repeat on the next batch"
+fill "Complete the law." "Voltage equals [current|power|charge] times [resistance|capacitance|time]."
 ```
 
-All four take `hide=ID,ID…`: board things hidden while the card is up and
+All seven take `hide=ID,ID…`: board things hidden while the card is up and
 shown again once it is answered (or skipped), so a table or label that would
-give the answer away needs no `fade` before and after. All four take `from=S` (review of an earlier lesson: the card says "Review
+give the answer away needs no `fade` before and after. All take `from=S` (review of an earlier lesson: the card says "Review
 from S") and, except `recall`, `predict=true` (a guess before the teaching: the
 card says "Guess first (not scored)", the score leaves it out and practice
 skips it). The estimate slider starts at a random place away from the answer
-and must be moved before Check; quiz and estimate cards also let the learner
-say how sure they are (guessing, fairly, sure), sent with the answer. A recall
+and must be moved before Check; quiz, estimate, match, order and fill cards also
+let the learner say how sure they are (guessing, fairly, sure), sent with the
+answer. In a live session (a server with a tutor), the desktop viewer also
+shows an optional box under the card for the learner's reasoning, sent with the
+answer as `reason`, so the teacher can answer the thinking and not just the pick.
+match, order and fill answers that are partly right say how many parts were. A recall
 card asks the learner to say the answer out loud before revealing it.
 
 The parser warns when a question gives itself away: its answer readable on the
@@ -308,9 +318,21 @@ faded out or in `hide=`; a recall answer whose key words are mostly in one
 board text counts too), a `pick` whose right choice is labelled with a word
 from the question or is a grid cell printing its number, a right option
 much longer than the others, an estimate answer in the middle of its range, a
-recall answer over about 20 words (except a recap that asks to list), and
-numbers in speech with three or more decimals. `vcl check --design` reviews a
+recall answer over about 20 words (except a recap that asks to list), an
+`order` whose steps stand on the board in order in one text, a `match` with
+most of its pairs side by side in one board text (a table of them), a `fill`
+whose completed sentence is on the board or whose right option is much the
+longest, and numbers in speech with three or more decimals. `vcl check --design` reviews a
 whole lesson against docs/LESSON-DESIGN.md.
+
+**Layout checks.** The parser estimates the box of each text, formula (`tex`,
+from its LaTeX: fractions stack, matrices grow), node, code, table, block,
+diagram, point with its label, and the title, wherever it can place them
+(plain coordinates, or an anchor of something placed so: `A.top+0,0.4`). It
+warns when one runs off the board, or lands on another, giving both boxes
+(`text: [x -2.7..-1.7, y -0.4..0.4] overlaps 'f' (tex) [x -5.3..-0.7, y -0.8..0.8]`).
+When things already cover much of the board, the warning suggests a bigger one
+(`board 24,14`) besides moving or shrinking them.
 
 **Practice.** A viewer can replay a lesson's questions only (the Practice
 button; the Quest transcript's): each question with the board rebuilt as it

@@ -28,7 +28,7 @@ LLM reply ──text chunks──▶ vcl serve (Zig) ──JSON IR over WebSocke
 | Your files | `svg` (URL or inline), `img`, 3D `model`s from glTF/GLB, STL and OBJ |
 | 3D | boxes, spheres, cylinders, models; rotate, spin, and walk around them in VR |
 | Teaching | `say`, `point` (the robot points), `hl` pulses, `set … focus=` steps through code/tables, timed and parallel beats |
-| Questions | `quiz` (multiple choice), `pick` (point at it on the board), `estimate` (slider), `recall` (flashcard); the lesson waits for the answer, explains, and reports it to the tutor |
+| Questions | `quiz` (multiple choice), `pick` (point at it on the board), `estimate` (slider), `recall` (flashcard), `match` (pair them up), `order` (put steps in sequence), `fill` (choose each blank's word); the lesson waits for the answer, explains, and reports it to the tutor, with the learner's reasoning if they typed any |
 
 Pins (`R1.a`, `cpu.clk`, `c.L3`, `t.R2`, `w.clk`) work anywhere a point does,
 so wires and arrows attach to the right spot without the model computing
@@ -137,7 +137,16 @@ zig-out/bin/vcl serve &                # if it isn't already running
 node tools/tutor/tutor.mjs             # --effort low for snappier replies; --model …
 ```
 
-* **Tutor panel:** the viewer's **Tutor** button shows the session, the notes
+* **Home:** `home.html` (the VCL logo on the board) gathers it all: whether
+  the tutor is active, the current session and where it lives, a review queue
+  of everything the teacher noted to revisit across sessions (**Revisit**
+  resumes that session and asks about it), lessons and the library, saved
+  sessions with their study notes and transcripts, and the tools.
+* **Reasoning:** while a question is open in a live session, a box under the
+  card takes the learner's reasoning (optional); it goes with the answer, so
+  the teacher responds to the thinking, not just the pick.
+* **Tutor panel:** the viewer's **Tutor** button (its dot: grey no tutor,
+  amber connected, green active, pulsing while thinking) shows the session, the notes
   the teacher keeps while teaching, and buttons for study notes, the transcript,
   earlier sessions (resume one, with its memory), a new session, and the model
   and effort. The tutor's terminal has the same as commands (`/help`).

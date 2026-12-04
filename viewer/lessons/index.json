@@ -56,6 +56,10 @@
     "title": "Check yourself (questions: quiz, pick, estimate, recall)"
   },
   {
+    "file": "more-questions.vcl",
+    "title": "More question types (match, order, fill in the blanks)"
+  },
+  {
     "file": "figures.vcl",
     "title": "Figures from code (matplotlib, Octave; needs vcl serve or a published copy)"
   }

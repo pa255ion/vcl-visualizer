@@ -1,7 +1,7 @@
 // The Tutor panel: the running tutor's session, the notes it keeps while teaching,
 // study notes, transcripts, earlier sessions, and its model and effort. Talks to the
 // tutor (tools/tutor) through the server: POST /tutor out, {"op":"tutor"} events back.
-import { loadMathJax } from './text.js';
+import { markdown, typeset } from './markdown.js';
 
 const MODEL_NAMES = { 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
 const DOC_NAMES = { transcript: 'Transcript', notes: 'Notes', summary: 'Study notes' };
@@ -62,8 +62,11 @@ export class TutorPanel {
   /** Server connection changed. */
   connected(live) {
     this.btn.hidden = !live;
+    clearInterval(this.beat);
     if (!live) { this.state = null; this.render(); return; }
     this.hello();
+    // Ask again now and then: a tutor that stopped answers no more, and the dot goes grey.
+    this.beat = setInterval(() => this.hello(), 15000);
   }
 
   /** Ask the tutor for its state; with no answer soon, it isn't running. */
@@ -111,25 +114,76 @@ export class TutorPanel {
     b.textContent = 'Write study notes';
   }
 
+  /** off: no tutor; idle: tutor up, Claude Code not started yet; ready; thinking. */
+  liveState() {
+    const s = this.state;
+    if (!s) return 'off';
+    if (s.busy) return 'thinking';
+    if (s.via === 'claude' && !s.claude?.running) return 'idle';
+    return 'ready';
+  }
+
   render() {
-    const s = this.state, $ = this.q;
-    this.btn.classList.toggle('off', !s);
+    const s = this.state, $ = this.q, live = this.liveState();
+    this.btn.dataset.state = live;
+    this.btn.title = {
+      off: 'No tutor connected: start one with tools/live.sh',
+      idle: 'Tutor connected; Claude starts on your next question',
+      ready: 'Tutor active and ready',
+      thinking: 'The teacher is thinking…',
+    }[live] + (s?.session.title ? ` · ${s.session.title}` : '');
     $('#t-off').hidden = !!s;
     $('#t-on').hidden = !s;
     if (!s) return;
+    $('#t-live').dataset.state = live;
+    const who = s.via === 'api' ? 'Claude API' : 'Claude Code';
+    $('#t-live-text').textContent = {
+      idle: `Tutor connected · ${who} starts on your next question`,
+      ready: `Active · ${who}${s.claude?.pid ? ` running (pid ${s.claude.pid})` : ''}`,
+      thinking: `Thinking · ${who}`,
+    }[live];
+    this.renderOrigin();
     $('#t-via').textContent = `${s.via === 'api' ? 'Claude API' : 'Claude Code'} · ${MODEL_NAMES[s.model] ?? s.model}${s.busy ? ' · thinking…' : ''}`;
     $('#t-title').textContent = s.session.title || 'New session';
     $('#t-meta').textContent = s.session.title
       ? `${new Date(s.session.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · ${plural(s.session.turns, 'turn')}`
       : 'Ask something to start it; it is saved as you go.';
-    $('#t-path').textContent = s.session.dir ?? '';
-    $('#t-path').hidden = !s.session.dir;
     fill($('#t-model'), s.models, s.model, (m) => MODEL_NAMES[m] ?? m);
     fill($('#t-effort'), s.efforts, s.effort, (e) => e);
     for (const what of ['transcript', 'notes', 'summary']) $(`#t-open-${what}`).disabled = !s.session.title;
     if (!this.waitingSummary) $('#t-summary').disabled = !s.session.title;
     this.renderNotes();
     if (!$('#t-sessions').hidden) this.send({ cmd: 'sessions' });
+  }
+
+  /** Where the session lives and how to open it again. */
+  renderOrigin() {
+    const s = this.state, o = s.origin ?? {};
+    const rows = [
+      ['Session', s.session.id],
+      ['Folder', s.session.dir ?? `${s.data}/sessions/ (made on the first question)`],
+      ...(s.claude?.resume ? [['In Claude Code', s.claude.resume]] : s.via === 'claude' ? [['In Claude Code', 'resumable after the first question']] : []),
+      ['Tutor', `${o.user ?? ''}@${o.host ?? '?'} · pid ${o.pid ?? '?'} · since ${o.since ? new Date(o.since).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '?'}`],
+      ['Started in', o.cwd ?? '?'],
+      ['Server', o.server ?? '?'],
+    ];
+    const copyable = new Set(['Session', 'Folder', 'In Claude Code', 'Started in']);
+    this.q('#t-origin-list').replaceChildren(...rows.flatMap(([k, v]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      const code = document.createElement('code');
+      code.textContent = v;
+      dd.append(code);
+      if (copyable.has(k) && !/^resumable|made on/.test(v)) {
+        const b = document.createElement('button');
+        b.className = 'ghost';
+        b.textContent = 'Copy';
+        b.onclick = () => navigator.clipboard?.writeText(v).then(() => { b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Copy'), 1200); });
+        dd.append(b);
+      }
+      return [dt, dd];
+    }));
   }
 
   renderNotes() {
@@ -183,14 +237,7 @@ export class TutorPanel {
     if (!this.docText) { body.textContent = this.docEmpty; return; }
     if (this.docSource) { body.textContent = this.docText; return; }
     body.innerHTML = markdown(this.docText);
-    const maths = body.querySelectorAll('.math');
-    if (!maths.length) return;
-    loadMathJax().then(() => {
-      for (const el of maths) {
-        // Just the SVG: MathJax's hidden MathML copy would show without its stylesheet.
-        try { el.replaceChildren(window.MathJax.tex2svg(el.dataset.tex, { display: el.classList.contains('display') }).querySelector('svg')); } catch { /* left as source */ }
-      }
-    }).catch(() => {});
+    typeset(body);
   }
 }
 
@@ -204,56 +251,3 @@ function fill(select, values, current, label) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session';
-
-// ───────────── a small Markdown renderer (headings, lists, emphasis, code, maths) ─────────────
-
-const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-
-function inline(text) {
-  const keep = [];
-  const put = (html) => `\u0000${keep.push(html) - 1}\u0000`;
-  text = text
-    .replace(/`([^`]+)`/g, (_, c) => put(`<code>${esc(c)}</code>`))
-    .replace(/\$\$([^$]+)\$\$/g, (_, t) => put(`<span class="math display" data-tex="${esc(t)}">${esc(t)}</span>`))
-    .replace(/(^|[^\\$])\$([^$\n]+?)\$/g, (_, pre, t) => pre + put(`<span class="math" data-tex="${esc(t)}">${esc(t)}</span>`));
-  text = esc(text)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*?)[*_](?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
-  return text.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[i]);
-}
-
-export function markdown(src) {
-  const out = [];
-  const lines = src.replace(/\r/g, '').split('\n');
-  let para = [], lists = []; // lists: stack of { tag, indent }
-  const flushPara = () => { if (para.length) out.push(`<p>${inline(para.join(' '))}</p>`); para = []; };
-  const closeLists = (indent = -1) => { while (lists.length && lists.at(-1).indent > indent) out.push(`</li></${lists.pop().tag}>`); };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const fence = /^\s*```\s*(\S*)/.exec(line);
-    if (fence) {
-      flushPara(); closeLists();
-      const code = [];
-      while (++i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i]);
-      out.push(`<pre class="code"${fence[1] ? ` data-lang="${esc(fence[1])}"` : ''}><code>${esc(code.join('\n'))}</code></pre>`);
-      continue;
-    }
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (h) { flushPara(); closeLists(); out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
-    const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
-    if (li) {
-      flushPara();
-      const indent = li[1].length, tag = /\d/.test(li[2]) ? 'ol' : 'ul';
-      if (!lists.length || indent > lists.at(-1).indent) { out.push(`<${tag}><li>`); lists.push({ tag, indent }); }
-      else { closeLists(indent); if (lists.length && lists.at(-1).indent === indent) out.push('</li><li>'); else { out.push(`<${tag}><li>`); lists.push({ tag, indent }); } }
-      out.push(inline(li[3]));
-      continue;
-    }
-    if (!line.trim()) { flushPara(); continue; }
-    if (lists.length && /^\s+\S/.test(line)) { out.push(` ${inline(line.trim())}`); continue; } // continues a list item
-    closeLists();
-    para.push(line.trim());
-  }
-  flushPara(); closeLists();
-  return out.join('\n');
-}

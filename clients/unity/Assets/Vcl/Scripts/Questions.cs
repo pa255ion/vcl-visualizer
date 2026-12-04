@@ -1,4 +1,5 @@
-// Questions for the learner (docs/SPEC.md §4.10): quiz, pick, estimate, recall.
+// Questions for the learner (docs/SPEC.md §4.10): quiz, pick, estimate, recall,
+// match (pair them up), order (put steps in sequence), fill (choose each blank's word).
 // A port of viewer/js/questions.js: a card floating in front of the board (a
 // child of the stage, in board units). Everything pressable is a Hit, a
 // rectangle in its own transform's plane, which the app tests the controller
@@ -15,7 +16,9 @@ namespace Vcl
 {
     public class QuestionResult
     {
-        public object Given;   // List<object> of 1-based numbers (quiz, pick), a double (estimate), a bool (recall); null if skipped
+        // List<object> of 1-based numbers (quiz, pick; match: per pair the right-hand item chosen; order: the
+        // steps in the learner's order; fill: each blank's option), a double (estimate), a bool (recall); null if skipped
+        public object Given;
         public bool Correct, Skipped;
         public string Confidence; // "guess", "fairly", "sure", or null: how sure the learner said they were
     }
@@ -61,6 +64,8 @@ namespace Vcl
             Ok = Draw.Hex("#2e7d32"), OkFg = Draw.Hex("#66bb6a"), Err = Draw.Hex("#8e2b2b"), ErrFg = Draw.Hex("#ef5350");
         const float W = 9, Pad = 0.45f, Z = 1.5f, TextH = 0.36f;
         const int Order = 40;
+        static readonly HashSet<string> Structured = new HashSet<string> { "match", "order", "fill" };
+        static readonly Color[] PairC = new[] { "#2c6b80", "#6a4a9c", "#8a6a1c", "#2e6b55", "#8e3b5a", "#3b5a8e", "#6b6b2e", "#7a4a2e" }.Select(h => Draw.Hex(h)).ToArray(); // match pair colours
 
         readonly Runtime rt;
         public readonly Cmd Cmd;
@@ -80,6 +85,17 @@ namespace Vcl
         readonly Transform root, badges;
         Transform body;
         float height;
+        // match: the order the left- and right-hand items are shown in; pairing[left] = right.
+        List<string> rights;
+        List<int> leftOrder, rightOrder;
+        readonly Dictionary<int, int> pairing = new Dictionary<int, int>();
+        int? sel;
+        // order: the shown order and the learner's sequence so far.
+        List<int> shownOrder;
+        readonly List<int> seq = new List<int>();
+        // fill: each blank's shown option order, and the option chosen (null: not yet).
+        List<List<int>> optOrder;
+        int?[] fills;
 
         public QuestionCard(Runtime rt, Cmd cmd, Action<QuestionResult> done, Action onContinue)
         {
@@ -96,6 +112,19 @@ namespace Vcl
                 value = Snap(StartValue(r[0], r[1], cmd.Num("answer", (r[0] + r[1]) / 2)));
             }
             if (cmd.Op == "quiz") order = OptionOrder(Strings("options"));
+            if (cmd.Op == "match")
+            {
+                rights = Pairs(cmd).Select(p => p.r).Concat(Strings("extra")).ToList();
+                leftOrder = Shuffled(Pairs(cmd).Count);
+                rightOrder = Shuffled(rights.Count);
+            }
+            if (cmd.Op == "order") shownOrder = Shuffled(Strings("items").Count);
+            if (cmd.Op == "fill")
+            {
+                var blanks = Blanks(cmd);
+                optOrder = blanks.Select(b => Shuffled(b.Count)).ToList();
+                fills = new int?[blanks.Count];
+            }
             root = Draw.Child(rt.Stage, "question").transform;
             if (cmd.Op == "pick") badges = Draw.Child(rt.Stage, "question badges").transform;
             Render();
@@ -121,6 +150,35 @@ namespace Vcl
             }
             int k = 0;
             return order.Select(n => ByPlace.IsMatch(options[n - 1] ?? "") ? n : free[k++]).ToList();
+        }
+
+        /// <summary>1..n in random order, never already solved (a sequence in its right order, say).</summary>
+        public static List<int> Shuffled(int n)
+        {
+            var a = Enumerable.Range(1, n).ToList();
+            for (int i = n - 1; i > 0; i--)
+            {
+                int j = UnityEngine.Random.Range(0, i + 1);
+                (a[i], a[j]) = (a[j], a[i]);
+            }
+            if (n > 1 && a.Select((v, i) => v == i + 1).All(x => x)) (a[0], a[1]) = (a[1], a[0]);
+            return a;
+        }
+
+        static List<(string l, string r)> Pairs(Cmd c) =>
+            (c.List("pairs") ?? new List<object>()).Select(o => o as List<object>).Select(p => (p?[0] as string ?? "", p?[1] as string ?? "")).ToList();
+        static List<List<string>> Blanks(Cmd c) =>
+            (c.List("blanks") ?? new List<object>()).Select(o => (o as List<object> ?? new List<object>()).Select(x => x as string ?? "").ToList()).ToList();
+
+        /// <summary>How many parts of a match/order/fill answer are right, of how many.</summary>
+        public static (int right, int of) Partial(Cmd c, object given)
+        {
+            int n = c.Op == "match" ? (c.List("pairs")?.Count ?? 0) : c.Op == "order" ? (c.List("items")?.Count ?? 0) : (c.List("blanks")?.Count ?? 0);
+            var g = given as List<object>;
+            int k = 0;
+            for (int i = 0; i < n; i++)
+                if (g != null && i < g.Count && g[i] is double v && (int)v == (c.Op == "fill" ? 1 : i + 1)) k++;
+            return (k, n);
         }
 
         List<int> Answer => (Cmd.List("answer") ?? new List<object>()).Select(o => (int)(double)o).ToList();
@@ -168,6 +226,11 @@ namespace Vcl
         /// <summary>Is this answer right?</summary>
         public static bool Grade(Cmd c, object given)
         {
+            if (Structured.Contains(c.Op))
+            {
+                var p = Partial(c, given);
+                return p.right == p.of;
+            }
             if (c.Op == "estimate")
             {
                 var r = c.Range("range");
@@ -208,7 +271,8 @@ namespace Vcl
             bool pick = c.Op == "pick";
             string kind = c.Op == "quiz" ? (multi ? "Choose every right answer" : "Question")
                 : pick ? (multi ? "Point at every right one on the board" : "Point at it on the board")
-                : c.Op == "estimate" ? "Estimate" : "Recall";
+                : c.Op == "estimate" ? "Estimate" : c.Op == "match" ? "Match them up" : c.Op == "order" ? "Put them in order"
+                : c.Op == "fill" ? "Fill in the blanks" : "Recall";
             if (c.Bool("predict")) kind = "Guess first (not scored) · " + kind;
             if (c.Has("from")) kind = $"Review from {c.Str("from")} · " + kind;
             Text(kind.ToUpperInvariant(), 0.24f, c.Bool("predict") ? Draw.Hex("#ffe066") : c.Has("from") ? Draw.Hex("#b58cff") : Muted, X0, Inner - 2.6f); // clear of the drag grip
@@ -240,6 +304,9 @@ namespace Vcl
                 Slider(X0 + 0.3f, y, Inner - 0.6f);
                 y -= 1.0f;
             }
+            else if (c.Op == "match") RenderMatch();
+            else if (c.Op == "order") RenderOrder();
+            else if (c.Op == "fill") RenderFill();
             else if (c.Op == "recall")
             {
                 if (!revealed)
@@ -265,6 +332,11 @@ namespace Vcl
                     : c.Op == "recall" ? "Worth another look" : res.Confidence == "sure" ? "✗ Not quite, though you were sure: worth remembering why" : "✗ Not quite";
                 Text(head, 0.42f, res.Skipped ? Muted : res.Correct ? OkFg : ErrFg);
                 if (c.Op == "estimate" && !res.Skipped) Text($"You said {Format((double)res.Given)}; the answer is {Format(c.Num("answer", 0))}.", 0.32f, Draw.FG, bold: false);
+                if (Structured.Contains(c.Op) && !res.Skipped && !res.Correct)
+                {
+                    var p = Partial(c, res.Given);
+                    Text($"{p.right} of {p.of} right.", 0.32f, Draw.FG, bold: false);
+                }
                 var explain = c.Str("explain");
                 if (explain != null) { y -= 0.1f; Text(explain, 0.34f, Draw.FG, bold: false); }
                 y -= 0.25f;
@@ -273,7 +345,7 @@ namespace Vcl
             }
             else
             {
-                bool canCheck = multi || c.Op == "estimate";
+                bool canCheck = multi || c.Op == "estimate" || Structured.Contains(c.Op);
                 if (pick && !canCheck)
                 {
                     // Short card: Skip sits beside the question.
@@ -304,11 +376,11 @@ namespace Vcl
                             }
                             y -= 0.8f;
                         }
-                        bool ready = c.Op == "estimate" || chosen.Count > 0;
+                        bool ready = c.Op == "estimate" || (Structured.Contains(c.Op) ? Complete() : chosen.Count > 0);
                         Button(X0, y, 2.6f, 0.75f, "Check", ready ? () =>
                         {
                             if (c.Op == "estimate" && !moved) { hint = "Drag the slider to your estimate first."; Render(); return; }
-                            Finish(c.Op == "estimate" ? (object)value : chosen.Select(n => (object)(double)n).ToList());
+                            Finish(c.Op == "estimate" ? (object)value : Structured.Contains(c.Op) ? StructuredAnswer() : chosen.Select(n => (object)(double)n).ToList());
                         } : (Action)null, ready ? Chosen : ButtonC);
                     }
                     Button(W / 2 - Pad - 1.9f, y, 1.9f, 0.75f, "Skip", Skip, ButtonC, "center", 0.3f);
@@ -358,7 +430,213 @@ namespace Vcl
             return new Vector2(0, Cmd.Op == "pick" ? bh / 2 - 0.1f : Mathf.Min(bh / 2 - 0.3f, height - bh / 2 + 0.9f));
         }
 
-        static List<int> Given(QuestionResult r) => r.Given is List<object> l ? l.Select(o => (int)(double)o).ToList() : new List<int>();
+        static List<int> Given(QuestionResult r) => r.Given is List<object> l ? l.Select(o => o is double d ? (int)d : 0).ToList() : new List<int>();
+
+        // ── match, order, fill ──
+
+        /// <summary>match/order/fill: is every part answered?</summary>
+        bool Complete()
+        {
+            if (Cmd.Op == "match") return pairing.Count == Pairs(Cmd).Count;
+            if (Cmd.Op == "order") return seq.Count == shownOrder.Count;
+            return fills.All(f => f.HasValue);
+        }
+
+        List<object> StructuredAnswer()
+        {
+            if (Cmd.Op == "match") return Enumerable.Range(1, Pairs(Cmd).Count).Select(i => pairing.TryGetValue(i, out var r) ? (object)(double)r : null).ToList();
+            if (Cmd.Op == "order") return seq.Select(n => (object)(double)n).ToList();
+            return fills.Select(f => f.HasValue ? (object)(double)f.Value : null).ToList();
+        }
+
+        /// <summary>A partly answered state, as if the learner had made the first `count` choices of `given` (tests).</summary>
+        public void Prefill(List<object> given, int count)
+        {
+            if (Result != null || given == null) return;
+            for (int i = 0; i < Math.Min(count, given.Count); i++)
+            {
+                if (!(given[i] is double d)) continue;
+                int v = (int)d;
+                if (Cmd.Op == "match") { pairing[i + 1] = v; sel = leftOrder.FirstOrDefault(l => !pairing.ContainsKey(l)); if (sel == 0) sel = null; }
+                else if (Cmd.Op == "order") seq.Add(v);
+                else if (Cmd.Op == "fill") fills[i] = v;
+            }
+            Render();
+        }
+
+        /// <summary>A thin line on the card, between its buttons and their labels.</summary>
+        void Line(float xa, float ya, float xb, float yb, Color color, bool dashed = false)
+        {
+            var s = new Stroke(body, color, 0.05f, dashed) { Order = Order + 3 };
+            s.Material.renderQueue = 3012;
+            s.Set(new List<List<Vector3>> { new List<Vector3> { new Vector3(xa, ya, -0.015f), new Vector3(xb, yb, -0.015f) } });
+        }
+
+        /// <summary>Two columns: press a left-hand item, then its partner on the right. Pairs share a colour
+        /// and a line; pressing a paired item undoes it.</summary>
+        void RenderMatch()
+        {
+            var c = Cmd;
+            var res = Result;
+            var pairs = Pairs(c);
+            const float gap = 0.9f, size = 0.3f;
+            float colW = (Inner - gap) / 2;
+            if (res == null) { Text(sel.HasValue ? "Now press its partner on the right." : "Press an item on the left, then its partner on the right.", 0.26f, Muted, bold: false); y -= 0.12f; }
+            var given = res != null ? (res.Given as List<object> ?? new List<object>()).Select(o => o is double d ? (int?)(int)d : null).ToList()
+                : Enumerable.Range(1, pairs.Count).Select(i => pairing.TryGetValue(i, out var r) ? (int?)r : null).ToList();
+            int? G(int left) => left - 1 < given.Count ? given[left - 1] : null;
+            Color ColourOf(int left) => PairC[leftOrder.IndexOf(left) % PairC.Length];
+            float RowH(IEnumerable<string> items) => items.Max(t => Wrap(t, CharsFor(colW - 0.5f, size)).Split('\n').Length) * size * 1.25f + 0.3f;
+            float hl = RowH(pairs.Select(p => p.l)), hr = RowH(rights);
+            var leftAt = new Dictionary<int, float>();
+            var rightAt = new Dictionary<int, float>();
+            float yl = y, yr = y;
+            bool marked = res != null && !res.Skipped;
+            foreach (var li in leftOrder)
+            {
+                var r = G(li);
+                var bg = r.HasValue ? ColourOf(li) : sel == li ? Chosen : ButtonC;
+                if (res != null) bg = res.Skipped ? ButtonC : r == li ? Ok : Err;
+                string mark = marked ? (r == li ? "✓ " : "✗ ") : res == null && sel == li ? "▸ " : "";
+                var label = Wrap(mark + pairs[li - 1].l, CharsFor(colW - 0.5f, size));
+                int l = li;
+                Button(X0, yl, colW, hl, label, res != null ? (Action)null : () => PressLeft(l), bg, "left", size);
+                leftAt[li] = yl - hl / 2;
+                yl -= hl + 0.15f;
+            }
+            float rx = X0 + colW + gap;
+            foreach (var ri in rightOrder)
+            {
+                int owner = pairing.Where(kv => kv.Value == ri).Select(kv => kv.Key).FirstOrDefault();
+                if (owner == 0 && res != null) owner = given.IndexOf(ri) + 1;
+                var bg = owner > 0 ? ColourOf(owner) : ButtonC;
+                if (res != null) bg = res.Skipped ? ButtonC : ri <= pairs.Count ? (G(ri) == ri ? Ok : Draw.Hex("#3a4a2e")) : owner > 0 ? Err : ButtonC;
+                var label = Wrap(rights[ri - 1], CharsFor(colW - 0.5f, size));
+                int r = ri;
+                Button(rx, yr, colW, hr, label, res != null ? (Action)null : () => PressRight(r), bg, "left", size);
+                rightAt[ri] = yr - hr / 2;
+                yr -= hr + 0.15f;
+            }
+            // Lines between partners: the learner's (green right, red wrong), then any right pair they missed (dashed).
+            for (int i = 1; i <= pairs.Count; i++)
+            {
+                var r = G(i);
+                if (!r.HasValue || !rightAt.ContainsKey(r.Value)) continue;
+                Line(X0 + colW, leftAt[i], rx, rightAt[r.Value], marked ? (r == i ? OkFg : ErrFg) : Draw.FG);
+            }
+            if (marked)
+                for (int i = 1; i <= pairs.Count; i++)
+                    if (G(i) != i) Line(X0 + colW, leftAt[i], rx, rightAt[i], OkFg, true);
+            y = Mathf.Min(yl, yr) - 0.1f;
+        }
+
+        void PressLeft(int li)
+        {
+            if (pairing.Remove(li)) sel = li;
+            else sel = sel == li ? null : (int?)li;
+            Render();
+        }
+
+        void PressRight(int ri)
+        {
+            if (!sel.HasValue)
+            {
+                foreach (var l in pairing.Where(kv => kv.Value == ri).Select(kv => kv.Key).ToList()) { pairing.Remove(l); sel = l; }
+                Render();
+                return;
+            }
+            foreach (var l in pairing.Where(kv => kv.Value == ri).Select(kv => kv.Key).ToList()) pairing.Remove(l);
+            pairing[sel.Value] = ri;
+            // Next: the first left-hand item still unpaired.
+            sel = null;
+            foreach (var l in leftOrder) if (!pairing.ContainsKey(l)) { sel = l; break; }
+            Render();
+        }
+
+        /// <summary>Press the steps in the order they go; each gets its number (press again to take it out).</summary>
+        void RenderOrder()
+        {
+            var items = Strings("items");
+            var res = Result;
+            const float size = TextH * 0.95f;
+            if (res == null)
+            {
+                Text(seq.Count > 0 ? "Keep going: press the next step (a numbered one again to take it out)." : "Press the steps in the order they go: first one first.", 0.26f, Muted, bold: false);
+                y -= 0.12f;
+                foreach (var n in shownOrder)
+                {
+                    int at = seq.IndexOf(n);
+                    var label = Wrap($"{(at >= 0 ? (at + 1).ToString() : "·")}   {items[n - 1]}", CharsFor(Inner - 0.5f, size));
+                    float h = label.Split('\n').Length * size * 1.25f + 0.3f;
+                    int k = n;
+                    Button(X0, y, Inner, h, label, () => PressStep(k), at >= 0 ? Chosen : ButtonC, "left", size);
+                    y -= h + 0.12f;
+                }
+                return;
+            }
+            // Answered: the right order, each marked with where the learner put it.
+            Text("The right order:", 0.26f, Muted, bold: false);
+            y -= 0.1f;
+            var given = Given(res);
+            for (int i = 0; i < items.Count; i++)
+            {
+                int at = res.Skipped ? -1 : given.IndexOf(i + 1);
+                bool ok = at == i;
+                string note = res.Skipped ? "" : ok ? "\u00a0✓" : $"\u00a0✗\u00a0(you:\u00a0{at + 1})"; // no-break spaces: the note wraps as one
+                var label = Wrap($"{i + 1}   {items[i]}{note}", CharsFor(Inner - 0.5f, size));
+                float h = label.Split('\n').Length * size * 1.25f + 0.3f;
+                Button(X0, y, Inner, h, label, null, res.Skipped ? ButtonC : ok ? Ok : Err, "left", size);
+                y -= h + (i < items.Count - 1 ? 0.02f : 0.12f);
+                if (i < items.Count - 1) { Text("↓", 0.26f, Muted, X0 + 0.3f, 1, false); y -= 0.02f; }
+            }
+        }
+
+        void PressStep(int n)
+        {
+            if (!seq.Remove(n)) seq.Add(n);
+            Render();
+        }
+
+        /// <summary>The sentence with numbered gaps (filled as the learner chooses), then each gap's options.</summary>
+        void RenderFill()
+        {
+            var c = Cmd;
+            var res = Result;
+            var parts = Strings("parts");
+            var blanks = Blanks(c);
+            const float size = 0.3f;
+            var givenL = res != null && !res.Skipped ? Given(res) : null;
+            int? ChosenOpt(int i) => givenL != null ? (i < givenL.Count ? givenL[i] : (int?)null) : fills[i];
+            var sentence = new System.Text.StringBuilder();
+            for (int i = 0; i < parts.Count; i++)
+            {
+                sentence.Append(parts[i]);
+                if (i >= blanks.Count) continue;
+                int? k = res != null ? 1 : ChosenOpt(i);
+                sentence.Append(k.HasValue ? $"⟨{blanks[i][k.Value - 1]}⟩" : $"⟨ {i + 1} ⟩");
+            }
+            Text(sentence.ToString(), 0.38f, res != null ? Draw.Hex("#ffe066") : Draw.FG);
+            y -= 0.25f;
+            for (int i = 0; i < blanks.Count; i++)
+            {
+                var opts = blanks[i];
+                var num = Draw.Text(body, (i + 1).ToString(), 0.3f, Muted, "center", true);
+                num.transform.localPosition = new Vector3(X0 + 0.15f, y - 0.32f, -0.02f);
+                num.renderer.sortingOrder = Order + 3;
+                float x = X0 + 0.5f;
+                foreach (var k in optOrder[i])
+                {
+                    float w = Mathf.Min(Inner - 0.5f, Mathf.Max(1.2f, opts[k - 1].Length * size * 0.56f + 0.6f));
+                    if (x + w > X0 + Inner) { x = X0 + 0.5f; y -= 0.72f; }
+                    var bg = ChosenOpt(i) == k ? Chosen : ButtonC;
+                    if (res != null && !res.Skipped) bg = k == 1 ? Ok : givenL.Count > i && givenL[i] == k ? Err : ButtonC;
+                    int bi = i, bk = k;
+                    Button(x, y, w, 0.62f, opts[k - 1], res != null ? (Action)null : () => { fills[bi] = fills[bi] == bk ? null : (int?)bk; Render(); }, bg, "center", size);
+                    x += w + 0.15f;
+                }
+                y -= 0.8f;
+            }
+        }
 
         /// <summary>Over the lower board, clear of the subtitles (pick: a short card over the title).</summary>
         void Place()

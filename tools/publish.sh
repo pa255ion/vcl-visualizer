@@ -19,7 +19,7 @@ version=$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- viewer core || e
 dest="$site/$sub"
 rm -rf "$dest"
 mkdir -p "$dest/js" "$dest/lessons" "$dest/licenses" "$dest/assets"
-cp viewer/index.html viewer/style.css viewer/vcl.wasm viewer/tts.wasm "$dest/"
+cp viewer/index.html viewer/home.html viewer/style.css viewer/vcl.wasm viewer/tts.wasm "$dest/"
 cp viewer/js/*.js "$dest/js/"
 # Only what git tracks: git-ignored avatars (.vrm) and local lessons stay home.
 for d in lessons licenses assets; do
@@ -36,6 +36,8 @@ v="?v=$version"
 sed -i -e 's|<html lang="en">|<html lang="en" data-static>|' \
        -e "s|href=\"style.css\"|href=\"style.css$v\"|" \
        -e "s|src=\"js/main.js\"|src=\"js/main.js$v\"|" "$dest/index.html"
+sed -i -e 's|<html lang="en">|<html lang="en" data-static>|' \
+       -e "s|src=\"js/home.js\"|src=\"js/home.js$v\"|" "$dest/home.html"
 # Relative module imports: './x.js' → './x.js?v=…' (every importer must agree,
 # or the browser loads two copies of a module).
 sed -i -E "s#(from '\./[A-Za-z0-9_-]+\.js)'#\1$v'#g" "$dest"/js/*.js

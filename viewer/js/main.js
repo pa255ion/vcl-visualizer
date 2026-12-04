@@ -270,6 +270,20 @@ runtime.onAnswer = (a) => {
   fetch(`${base}/answer`, { method: 'POST', body: JSON.stringify(a) }).catch((e) => log('warning', `answer: ${e.message}`));
 };
 
+// ── reasoning: while a question is open in a live session with a tutor, an optional box
+// for why; it goes with the answer, so the teacher can respond to the thinking, not just the pick ──
+const reasonBox = $('#reason'), reasonText = $('#reason-text');
+runtime.onQuestion = (cmd) => {
+  const live = !!cmd && transport?.connected && !!tutorPanel.state && !renderer.xr.isPresenting && !runtime.practicing;
+  reasonBox.hidden = !live;
+  if (!cmd) reasonText.value = '';
+};
+runtime.takeReason = () => {
+  const t = reasonBox.hidden ? '' : reasonText.value.trim().slice(0, 2000);
+  reasonText.value = '';
+  return t;
+};
+
 // ── asking the teacher (needs the server and a running tutor) ──
 async function ask(text) {
   text = text.trim();
@@ -318,6 +332,7 @@ editor.addEventListener('keydown', (e) => {
 // comes from this machine's vcl serve.
 if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) && location.port) $('#headset').hidden = false;
 $('#toggle-editor').onclick = () => { document.body.classList.toggle('editing'); fitCamera(); };
+if (params.has('editor')) { document.body.classList.add('editing'); fitCamera(); }
 // Playback speed, remembered.
 try { const s = parseFloat(localStorage.getItem('vcl.speed')); if (s >= 0.5 && s <= 2) runtime.setSpeed(s); } catch {}
 $('#speed').value = String(runtime.speed);
