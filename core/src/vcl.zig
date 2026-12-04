@@ -76,7 +76,7 @@ pub const Param = struct {
 };
 
 /// Ops whose pins are also parts that `hl`, `color` and `fade` can target.
-pub const part_ops = [_][]const u8{ "nn", "grid", "bits", "bars", "hist" };
+pub const part_ops = [_][]const u8{ "nn", "grid", "bits", "bars", "hist", "sketch" };
 
 pub const Kind = enum { draw, change, flow };
 
@@ -170,6 +170,8 @@ pub const ops = [_]Op{
     .{ .name = "edge", .kind = .draw, .pos = &.{ P("from", .id), P("to", .id) }, .keys = &.{ W("dir", &.{ "fwd", "back", "both", "none" }), P("bend", .num), width, dash }, .dur = 0.5 },
     .{ .name = "img", .kind = .draw, .pos = &.{ P("at", .point), P("url", .str) }, .keys = &.{size}, .dur = 0.6 },
     .{ .name = "svg", .kind = .draw, .pos = &.{ P("at", .point), P("src", .str) }, .keys = &.{size}, .dur = 0.6 },
+    // A drawing in inline SVG, drawn stroke by stroke like a pen; elements with id= become parts.
+    .{ .name = "sketch", .kind = .draw, .pos = &.{ P("at", .point), P("src", .str) }, .keys = &.{size}, .dur = 2.5 },
     // a figure drawn by code (matplotlib, Octave) on the server: see `figKey`
     .{ .name = "data", .kind = .flow, .pos = &.{ W("lang", &.{ "python", "octave" }), P("code", .str) }, .dur = 0, .replay = false, .needs_name = true },
     .{ .name = "fig", .kind = .draw, .pos = &.{ P("at", .point), W("lang", &.{ "python", "octave" }), P("code", .str) }, .keys = &.{size}, .dur = 0.8 },
@@ -776,6 +778,8 @@ const LineParser = struct {
     body: ?[]const u8 = null,
     /// The board position lintBounds resolved for this command (for a pt's `pos`).
     at_resolved: ?[2]f64 = null,
+    /// This line's sketch, checked once (its parts, shape count, aspect).
+    sketch: ?SketchInfo = null,
 
     const Error = error{ Bad, OutOfMemory, WriteFailed };
 
@@ -1020,6 +1024,12 @@ const LineParser = struct {
         if (std.mem.eql(u8, op.name, "fig") and std.mem.trim(u8, fieldStr(fields.items, "code").?, " \t\r\n").len == 0)
             return p.fail("fig: the code is empty; put it in a <<END block: f: fig 0,0 python <<END … END", .{});
         if (std.mem.eql(u8, op.name, "say") and !hasKey(keyed.items, "dur")) dur = speechDuration(fields.items[0].val.str);
+        if (std.mem.eql(u8, op.name, "sketch")) {
+            p.sketch = try p.checkSketch(fieldStr(fields.items, "src").?);
+            const info = p.sketch.?;
+            // About a third of a second a stroke, so a pen can be followed.
+            if (!hasKey(keyed.items, "dur")) dur = std.math.clamp(0.6 + 0.3 * @as(f64, @floatFromInt(info.shapes)), 1.5, 8);
+        }
         if (std.mem.eql(u8, op.name, "say")) if (unroundedNumber(fields.items[0].val.str)) |n|
             try p.warn("say: round numbers for speech (\"{s}\" is hard to follow by ear: \"about …\")", .{n});
         if (std.mem.eql(u8, op.name, "title")) {
@@ -1077,6 +1087,8 @@ const LineParser = struct {
                 for (part_pins) |pp| if (std.mem.eql(u8, pp[0], kind)) {
                     ports = pp[1];
                 };
+            } else if (std.mem.eql(u8, op.name, "sketch")) {
+                ports = p.sketch.?.ids;
             } else if (std.mem.eql(u8, op.name, "block")) {
                 var all: std.ArrayList(u8) = .empty;
                 for ([_][]const u8{ "in", "out", "top", "bottom" }) |side| {
@@ -1640,7 +1652,7 @@ const LineParser = struct {
                     const ok = for (part_ops) |po| {
                         if (std.mem.eql(u8, po, e.op)) break true;
                     } else false;
-                    if (!ok and !param.any_pin) return p.fail("{s}: '{s}' is a {s}; only parts of nn, grid, bits, bars and hist can be targeted (name.part)", .{ op, n, e.op });
+                    if (!ok and !param.any_pin) return p.fail("{s}: '{s}' is a {s}; only parts of nn, grid, bits, bars, hist and sketch can be targeted (name.part)", .{ op, n, e.op });
                     if (!e.hasPort(pin)) {
                         var cands: std.ArrayList([]const u8) = .empty;
                         var it = std.mem.splitScalar(u8, e.ports, ',');
@@ -2411,6 +2423,11 @@ const LineParser = struct {
             h = e.h * 2.3 / 2.2 * s;
             x0 = at[0] - w / 2;
             label_below = s * 0.9;
+        } else if (std.mem.eql(u8, op, "sketch")) {
+            const info = p.sketch orelse return null;
+            w = num.get(fields, "size") orelse 4;
+            h = w * info.aspect;
+            x0 = at[0] - w / 2;
         } else if (std.mem.eql(u8, op, "pt")) {
             // The dot, and its label up and to the right.
             const r = num.get(fields, "size") orelse 0.13;
@@ -2552,6 +2569,57 @@ const LineParser = struct {
         const fix = if (w > 2 * bx or h > 2 * by) "make it smaller (size=), split it, or enlarge the board (board W,H)" else "move it inward, shorten it or reduce size=";
         try p.warn("{s}: about {d:.1}x{d:.1}, spanning x {d:.1}..{d:.1}, y {d:.1}..{d:.1}: it runs off the {s} of the board (x {d}..{d}, y {d}..{d}); {s}", .{ op, w, h, x0, x1, y0, y1, which, -bx, bx, -by, by, fix });
         return box;
+    }
+
+    /// A sketch's markup: inline SVG with a viewBox (or width/height). Returns its
+    /// parts (the ids, comma-separated), how many shapes it draws, and its aspect
+    /// (height / width). Warns about what won't be drawn.
+    const SketchInfo = struct { ids: []const u8, shapes: usize, aspect: f64 };
+    fn checkSketch(p: *LineParser, src: []const u8) Error!SketchInfo {
+        const t = std.mem.trim(u8, src, " \t\r\n");
+        if (!std.mem.startsWith(u8, t, "<svg")) return p.fail("sketch: give the SVG inline in a <<END block, starting with <svg viewBox=\"0 0 W H\">", .{});
+        var ids: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitSequence(u8, t, "id=");
+        _ = it.next();
+        while (it.next()) |rest| {
+            if (rest.len < 2 or (rest[0] != '"' and rest[0] != '\'')) continue;
+            const end = std.mem.indexOfScalarPos(u8, rest, 1, rest[0]) orelse continue;
+            const id = rest[1..end];
+            if (!isIdent(id)) return p.fail("sketch: id \"{s}\" must be a plain name (letters, digits, _) to be a part", .{id});
+            if (std.meta.stringToEnum(Anchor, id) != null) return p.fail("sketch: id \"{s}\" clashes with the anchor of the same name; pick another", .{id});
+            var dup = std.mem.splitScalar(u8, ids.items, ',');
+            while (dup.next()) |d| if (std.mem.eql(u8, d, id)) return p.fail("sketch: id \"{s}\" is used twice", .{id});
+            if (ids.items.len > 0) try ids.append(p.arena, ',');
+            try ids.appendSlice(p.arena, id);
+        }
+        var shapes: usize = 0;
+        for ([_][]const u8{ "<path", "<circle", "<ellipse", "<rect", "<line", "<polyline", "<polygon" }) |tag| {
+            var k: usize = 0;
+            while (std.mem.indexOfPos(u8, t, k, tag)) |i| : (k = i + 1) shapes += 1;
+        }
+        if (shapes == 0) return p.fail("sketch: nothing to draw; use path, circle, ellipse, rect, line, polyline or polygon", .{});
+        // Size from the viewBox (else width/height).
+        var aspect: f64 = 1;
+        const vb = blk: {
+            const i = std.mem.indexOf(u8, t, "viewBox=\"") orelse break :blk null;
+            const j = std.mem.indexOfScalarPos(u8, t, i + 9, '"') orelse break :blk null;
+            break :blk t[i + 9 .. j];
+        };
+        if (vb) |v| {
+            var nums: [4]f64 = undefined;
+            var n: usize = 0;
+            var ns = std.mem.tokenizeAny(u8, v, " ,");
+            while (ns.next()) |x| : (n += 1) if (n < 4) {
+                nums[n] = std.fmt.parseFloat(f64, x) catch return p.fail("sketch: bad viewBox \"{s}\"", .{v});
+            };
+            if (n != 4 or nums[2] <= 0 or nums[3] <= 0) return p.fail("sketch: bad viewBox \"{s}\" (want \"0 0 W H\")", .{v});
+            aspect = nums[3] / nums[2];
+        } else try p.warn("sketch: no viewBox; add viewBox=\"0 0 W H\" so it scales to size= (assuming a square)", .{});
+        if (std.mem.indexOf(u8, t, "<text") != null)
+            try p.warn("sketch: <text> isn't drawn; label it with text, or label= on the sketch, or point at its parts", .{});
+        if (std.mem.indexOf(u8, t, "Gradient") != null or std.mem.indexOf(u8, t, "<image") != null or std.mem.indexOf(u8, t, "<use") != null)
+            try p.warn("sketch: gradients, <image> and <use> aren't drawn (plain fills and strokes only); use svg for detailed art", .{});
+        return .{ .ids = ids.items, .shapes = shapes, .aspect = aspect };
     }
 
     /// A point given by another thing: a pt's position, or an anchor of a thing
@@ -3597,6 +3665,38 @@ test "overlap lint: a crowded board gets a bigger-board hint" {
     try testing.expect(std.mem.indexOf(u8, got, "`board 24,14` gives 2.3x the room") != null);
 }
 
+test "sketch: ids become parts, size and pace from the markup" {
+    const got = try runLines(
+        \\f: sketch 0,0 size=4 <<END
+        \\<svg viewBox="0 0 100 50"><g id="petals"><circle id="petal" cx="20" cy="20" r="5"/><circle cx="40" cy="20" r="5"/></g><path id="stem" d="M50 25 L50 50"/><text>x</text></svg>
+        \\END
+        \\hl f.petal f.stem
+        \\hl f.leaf
+        \\pick "Stem?" f.stem f.petals answer=1
+        \\g: sketch 0,0 "flower.svg"
+        \\h: sketch 0,0 <<END
+        \\<svg viewBox="0 0 10 10"><circle id="center" cx="5" cy="5" r="2"/></svg>
+        \\END
+        \\t: text 0,0.5 "on it"
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(has(got, "\"line\":1,\"msg\":\"sketch: <text> isn't drawn"));
+    try testing.expect(has(got, "{\"op\":\"sketch\",\"id\":\"f\",\"line\":1,\"par\":false,\"dur\":1.5,")); // 3 shapes: 0.6 + 0.9, at least 1.5
+    try testing.expect(has(got, "{\"op\":\"hl\",\"line\":4,\"par\":false,\"dur\":0.8,\"ids\":[\"f.petal\",\"f.stem\"]}"));
+    try testing.expect(has(got, "\"line\":5,\"msg\":\"hl: 'f' has no pin 'leaf'"));
+    try testing.expect(has(got, "{\"op\":\"pick\",\"line\":6,"));
+    try testing.expect(has(got, "\"line\":7,\"msg\":\"sketch: give the SVG inline"));
+    try testing.expect(has(got, "\"line\":8,\"msg\":\"sketch: id \\\"center\\\" clashes with the anchor"));
+    // 4 wide, viewBox 2:1 → 2 high: the text lands on it.
+    try testing.expect(has(got, "\"line\":11,\"msg\":\"text: [x -0.6..0.6, y 0.1..0.9] overlaps 'f' (sketch) [x -2.0..2.0, y -1.0..1.0]"));
+}
+
 test "texExtent: fractions stack, matrices grow" {
     const a = texExtent("x^2");
     try testing.expect(a.w > 1.4 and a.w < 2 and a.h < 1.5);
@@ -4035,7 +4135,7 @@ test "charts and diagrams: data strings become arrays, pins and parts" {
         \\{"op":"diag","level":"error","line":4,"msg":"fade: 'n' has no part 'L1_9' (did you mean 'L1_1'?)"}
         \\{"op":"hl","line":5,"par":false,"dur":0.8,"ids":["n"]}
         \\{"op":"circle","id":"c","line":6,"par":false,"dur":0.6,"at":[5,3,0],"r":0.5}
-        \\{"op":"diag","level":"error","line":7,"msg":"color: 'c' is a circle; only parts of nn, grid, bits, bars and hist can be targeted (name.part)"}
+        \\{"op":"diag","level":"error","line":7,"msg":"color: 'c' is a circle; only parts of nn, grid, bits, bars, hist and sketch can be targeted (name.part)"}
         \\{"op":"grid","id":"g","line":8,"par":false,"dur":0.8,"at":[6,-3,0],"dims":[2,2,0],"values":"1 2 3 4","cells":[1,2,3,4]}
         \\{"op":"diag","level":"error","line":9,"msg":"grid: 2x2 needs 4 values, got 3"}
         \\{"op":"set","line":10,"par":false,"dur":0.5,"target":"g","text":"4 3 2 1"}

@@ -15,6 +15,7 @@ import { compile } from './expr.js';
 import { TextPlane } from './text.js';
 import * as D from './draw.js';
 import { addCharts } from './charts.js';
+import { addSketch } from './sketch.js';
 import { QuestionCard } from './questions.js';
 
 export const FG = '#e8edf3';
@@ -25,7 +26,7 @@ const DEFAULT_FX = {
   box: 'grow', sphere: 'grow', cyl: 'grow', model: 'grow',
 };
 const DRAWABLE = new Set(['line', 'arrow', 'path', 'poly', 'rect', 'circle', 'angle', 'edge', 'axes', 'plot', 'surf',
-  'part', 'wire', 'block', 'frame', 'wave', 'nn', 'bars', 'hist', 'scatter', 'errbar', 'contour']);
+  'part', 'wire', 'block', 'frame', 'wave', 'nn', 'bars', 'hist', 'scatter', 'errbar', 'contour', 'sketch']);
 
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2] ?? 0);
 const isRef = (p) => p && !Array.isArray(p) && typeof p === 'object';
@@ -818,7 +819,7 @@ H.spin = function (c) {
 
 for (const op of ['pt', 'line', 'arrow', 'path', 'poly', 'rect', 'circle', 'angle', 'text', 'tex', 'node', 'edge', 'img',
   'axes', 'plot', 'surf', 'box', 'sphere', 'cyl', 'model', 'svg', 'fig', 'part', 'wire', 'block', 'frame', 'code', 'table', 'wave',
-  'nn', 'grid', 'bits', 'bars', 'hist', 'scatter', 'errbar', 'band', 'contour'])
+  'nn', 'grid', 'bits', 'bars', 'hist', 'scatter', 'errbar', 'band', 'contour', 'sketch'])
   H[op] = function (c) { return this.create(c); };
 
 // ───────────────────────────── builders ─────────────────────────────
@@ -1791,3 +1792,4 @@ BUILD.fig = function (e, c) {
 };
 
 addCharts(BUILD, { FG, PALETTE, axesOf, labelFor });
+addSketch(BUILD, { FG, labelFor });

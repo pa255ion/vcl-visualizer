@@ -60,6 +60,10 @@
     "title": "More question types (match, order, fill in the blanks)"
   },
   {
+    "file": "sketch.vcl",
+    "title": "Sketches (drawn stroke by stroke, with parts)"
+  },
+  {
     "file": "figures.vcl",
     "title": "Figures from code (matplotlib, Octave; needs vcl serve or a published copy)"
   }

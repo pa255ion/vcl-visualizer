@@ -4,6 +4,7 @@
 //   tools/unity.sh -batchmode -quit -executeMethod Vcl.EditorTools.VclBuild.Setup
 //   tools/unity.sh -batchmode -quit -executeMethod Vcl.EditorTools.VclBuild.Quest     (in `nix develop .#unity`)
 //   VCL_IR=lesson.jsonl VCL_SHOT=out.png tools/unity.sh -batchmode -quit -executeMethod Vcl.EditorTools.VclBuild.Snapshot
+//   (VCL_DRAWAT=0.4: drawn entrances shown at that progress, e.g. a sketch partway)
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -302,6 +303,12 @@ namespace Vcl.EditorTools
             void Render(string path)
             {
                 app.Runtime.Timeline.Flush();
+                // VCL_DRAWAT=0.4: drawn entrances (fx draw) shown at that progress, e.g. a sketch's pen partway.
+                if (Env("VCL_DRAWAT") != null)
+                {
+                    float at = float.Parse(Env("VCL_DRAWAT"), System.Globalization.CultureInfo.InvariantCulture);
+                    foreach (var en in app.Runtime.Entities.Values) if (en.Fx == "draw") en.Enter(at, at);
+                }
                 RenderKeep(path);
             }
             // Render without running what is queued (a question is open).

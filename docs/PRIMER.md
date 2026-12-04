@@ -44,7 +44,13 @@ g: grid P rows,cols "v v v …" size=w,h cmap=gray|div|heat range=lo..hi text=tr
 b: bits P "s|iiii|fffffff" labels="sign,integer,fraction" values="0|0011|0100000" size=N
    parts/pins: b.b0 (LSB) … b.F1 … and labels as names (b.sign)    set b text="1|0011|0100000"
 bars/hist: parts/pins B1 …   scatter: pins P1 …   errbar: pins E1 …
+f: sketch P size=W <<END        a drawing in SVG, drawn like a pen (outlines in order, then fills)
+<svg viewBox="0 0 200 240"> <path id="stem" d="M100 120 C 96 160, 104 190, 100 235" stroke="#7cc46a" stroke-width="5" fill="none"/>
+  <g id="petals" stroke="#ff8ec2" fill="#ff5fa8" fill-opacity="0.55"> <ellipse id="petal" cx="100" cy="62" rx="20" ry="36"/> … </g> </svg>
+END
+   parts/pins: every id= (f.stem, f.petals, f.petal: nested ids are in each); hl, point, arrow, pick work on them
 ```
+**Sketch** what no other op draws (a flower, a cell, a pulley, an animal): a few simple shapes in a flat, friendly style, light or coloured on the dark board, in the order you would draw them (that is the order they appear). Give an id to each part you will name, point at or ask about (plain names, not `center`/`top`/`left`…), put words on with `text` or arrows, not `<text>`, and keep it to about 5–25 shapes. Use `svg` for detailed art from a file.
 
 **Engineering diagrams** (pins are points: `R1.a`, `U1.y`, `cpu.clk`)
 ```

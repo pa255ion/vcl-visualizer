@@ -26,6 +26,7 @@ LLM reply ──text chunks──▶ vcl serve (Zig) ──JSON IR over WebSocke
 | Circuits | 26 schematic `part`s (passives, sources, diodes, BJTs, MOSFETs, op-amp, logic gates, D flip-flop, mux) with named pins, and right-angle `wire`s with junction dots and bus widths |
 | Code and data | syntax-highlighted `code` with line focus, `table`s (truth tables) with row focus, timing diagrams (`wave`) |
 | Your files | `svg` (URL or inline), `img`, 3D `model`s from glTF/GLB, STL and OBJ |
+| Sketches | `sketch`: inline SVG drawn like a pen, stroke by stroke, then filled; every `id=` is a part to highlight, point at or ask about, for things no other op draws (a flower, a cell, a pulley) |
 | 3D | boxes, spheres, cylinders, models; rotate, spin, and walk around them in VR |
 | Teaching | `say`, `point` (the robot points), `hl` pulses, `set … focus=` steps through code/tables, timed and parallel beats |
 | Questions | `quiz` (multiple choice), `pick` (point at it on the board), `estimate` (slider), `recall` (flashcard), `match` (pair them up), `order` (put steps in sequence), `fill` (choose each blank's word); the lesson waits for the answer, explains, and reports it to the tutor, with the learner's reasoning if they typed any |

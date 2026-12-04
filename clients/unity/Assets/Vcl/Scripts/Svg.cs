@@ -50,12 +50,25 @@ namespace Vcl
     {
         public struct Result { public List<(Material mat, float alpha)> materials; public List<TextMeshPro> texts; public float width, height; }
 
+        /// <summary>One shape of a parsed document (for `sketch`), in board units centred on the
+        /// viewBox (y up). Fill/Stroke are the resolved paints; FillSet/StrokeSet say whether the
+        /// shape or an ancestor set them at all. Ids: every id on it and its ancestors below &lt;svg&gt;.</summary>
+        public class Piece
+        {
+            public List<(List<Vector3> pts, bool closed)> Subpaths;
+            public Color? Fill, Stroke;
+            public bool FillSet, StrokeSet;
+            public float StrokeWidth, FillAlpha, StrokeAlpha;
+            public List<string> Ids;
+        }
+
         class Paint
         {
             public Color? Fill = Color.black, Stroke;
             public float StrokeWidth = 1, Opacity = 1, FillOpacity = 1, StrokeOpacity = 1, FontSize = 16;
             public string Anchor = "start", Join = "miter", Cap = "butt";
-            public bool Bold;
+            public bool Bold, FillSet, StrokeSet;
+            public List<string> Ids = new List<string>();
             public Matrix4x4 M = Matrix4x4.identity;
             public Paint Clone() => (Paint)MemberwiseClone();
         }
@@ -70,24 +83,13 @@ namespace Vcl
             public float K; // svg units → board units
             public Vector2 Origin; // svg point at the board origin
             public int Order;
+            public List<Piece> Pieces; // set: collect shapes instead of building meshes
             public Vector3 P(Vector2 p) => new Vector3((p.x - Origin.x) * K, -(p.y - Origin.y) * K, 0);
         }
 
         public static Result Render(Transform parent, string markup, float width)
         {
-            var doc = new XmlDocument { XmlResolver = null };
-            doc.LoadXml(Regex.Replace(markup, "<!DOCTYPE[^>]*>", ""));
-            var svg = doc.DocumentElement;
-            if (svg == null || svg.LocalName != "svg") throw new Exception("not an SVG document");
-            var vb = (svg.GetAttribute("viewBox") ?? "").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries).Select(F).ToArray();
-            float w = Len(svg.GetAttribute("width"), vb.Length == 4 ? vb[2] : 300), h = Len(svg.GetAttribute("height"), vb.Length == 4 ? vb[3] : 150);
-            if (vb.Length != 4) vb = new[] { 0f, 0, w, h };
-            float aspect = vb[3] / Mathf.Max(1e-6f, vb[2]);
-            var ctx = new Ctx { Parent = parent, K = width / vb[2], Origin = new Vector2(vb[0] + vb[2] / 2, vb[1] + vb[3] / 2) };
-            var paint = new Paint();
-            Style(svg, paint);
-            foreach (XmlNode n in svg.ChildNodes) if (n is XmlElement el) Walk(el, paint, ctx);
-
+            var ctx = Walk(markup, width, parent, null, out float height);
             if (ctx.Subs.Count > 0)
             {
                 var mesh = new Mesh { name = "svg", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
@@ -98,7 +100,38 @@ namespace Vcl
                 var r = Draw.MeshObject(parent, "svg", mesh, ctx.Mats[0].Item1, 1);
                 r.sharedMaterials = ctx.Mats.Select(m => m.Item1).ToArray();
             }
-            return new Result { materials = ctx.Mats, texts = ctx.Texts, width = width, height = width * aspect };
+            return new Result { materials = ctx.Mats, texts = ctx.Texts, width = width, height = height };
+        }
+
+        /// <summary>The document's shapes in document order (text is skipped), for `sketch`.</summary>
+        public static List<Piece> Pieces(string markup, float width, out float height)
+        {
+            var pieces = new List<Piece>();
+            Walk(markup, width, null, pieces, out height);
+            return pieces;
+        }
+
+        static Ctx Walk(string markup, float width, Transform parent, List<Piece> pieces, out float height)
+        {
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.LoadXml(Regex.Replace(markup, "<!DOCTYPE[^>]*>", ""));
+            var svg = doc.DocumentElement;
+            if (svg == null || svg.LocalName != "svg") throw new Exception("not an SVG document");
+            var vb = (svg.GetAttribute("viewBox") ?? "").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries).Select(F).ToArray();
+            // Without a viewBox: `svg` takes the browser's image default (300×150); `sketch`
+            // a square, like the parser and the web viewer.
+            bool sketch = pieces != null;
+            float w = Len(svg.GetAttribute("width"), vb.Length == 4 ? vb[2] : sketch ? 100 : 300);
+            float h = Len(svg.GetAttribute("height"), vb.Length == 4 ? vb[3] : sketch ? w : 150);
+            if (vb.Length != 4) vb = new[] { 0f, 0, w, h };
+            float aspect = vb[3] / Mathf.Max(1e-6f, vb[2]);
+            var ctx = new Ctx { Parent = parent, K = width / vb[2], Origin = new Vector2(vb[0] + vb[2] / 2, vb[1] + vb[3] / 2), Pieces = pieces };
+            var paint = new Paint();
+            Style(svg, paint);
+            paint.FillSet = paint.StrokeSet = false; // as the web viewer: only <svg>'s descendants count
+            foreach (XmlNode n in svg.ChildNodes) if (n is XmlElement el) Walk(el, paint, ctx);
+            height = width * aspect;
+            return ctx;
         }
 
         // ── tree ──
@@ -112,6 +145,8 @@ namespace Vcl
             if (!string.IsNullOrEmpty(tr)) p.M = p.M * Transform(tr);
             Style(el, p);
             if (el.GetAttribute("display") == "none" || el.GetAttribute("visibility") == "hidden") return;
+            var id = el.GetAttribute("id");
+            if (!string.IsNullOrEmpty(id)) p.Ids = new List<string>(p.Ids) { id };
             switch (name)
             {
                 case "g": case "a": case "svg":
@@ -166,7 +201,7 @@ namespace Vcl
                     return;
                 }
                 case "text":
-                    Text(el, p, ctx);
+                    if (ctx.Pieces == null) Text(el, p, ctx);
                     return;
             }
         }
@@ -176,6 +211,18 @@ namespace Vcl
         static void Shape(List<(List<Vector2> pts, bool closed)> subpaths, Paint p, Ctx ctx)
         {
             var world = subpaths.Select(sp => (sp.pts.Select(q => (Vector2)p.M.MultiplyPoint3x4(q)).ToList(), sp.closed)).ToList();
+            if (ctx.Pieces != null)
+            {
+                float sc = Mathf.Sqrt(Mathf.Abs(p.M.m00 * p.M.m11 - p.M.m01 * p.M.m10));
+                ctx.Pieces.Add(new Piece
+                {
+                    Subpaths = world.Select(w => (w.Item1.Select(ctx.P).ToList(), w.closed)).ToList(),
+                    Fill = p.Fill, Stroke = p.Stroke, FillSet = p.FillSet, StrokeSet = p.StrokeSet,
+                    StrokeWidth = p.StrokeWidth * sc * ctx.K, FillAlpha = p.FillOpacity * p.Opacity, StrokeAlpha = p.StrokeOpacity * p.Opacity,
+                    Ids = p.Ids,
+                });
+                return;
+            }
             if (p.Fill.HasValue && p.FillOpacity * p.Opacity > 0)
             {
                 var tris = new List<int>();
@@ -273,8 +320,8 @@ namespace Vcl
                 v = v.Trim();
                 switch (k)
                 {
-                    case "fill": p.Fill = Col(v, p.Fill); break;
-                    case "stroke": p.Stroke = Col(v, p.Stroke); break;
+                    case "fill": p.Fill = Col(v, p.Fill); p.FillSet = true; break;
+                    case "stroke": p.Stroke = Col(v, p.Stroke); p.StrokeSet = true; break;
                     case "stroke-width": p.StrokeWidth = Len(v, p.StrokeWidth); break;
                     case "opacity": p.Opacity *= F(v); break;
                     case "fill-opacity": p.FillOpacity = F(v); break;

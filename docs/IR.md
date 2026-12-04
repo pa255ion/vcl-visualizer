@@ -224,6 +224,7 @@ lines, a ring otherwise.
 | `grid` | `r2` row, `c3` column, `r2c3` cell (1-based; cells only up to 4096 of them) |
 | `bits` | `b0`… single bits (b0 the least significant), `F1`… fields, and each field's label as a name (`sign`, `integer`) |
 | `bars`, `hist` | `B1`… bars (pins at their tops) |
+| `sketch` | each SVG `id`: everything inside that element (pins at the part's centre) |
 
 `scatter` has pins `P1`… at its points and `errbar` `E1`… at its intervals'
 centres, but no parts.

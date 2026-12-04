@@ -208,7 +208,7 @@ namespace Vcl
         public static readonly HashSet<string> Drawable = new HashSet<string>
         {
             "line", "arrow", "path", "poly", "rect", "circle", "angle", "edge", "axes", "plot", "surf",
-            "part", "wire", "block", "frame", "wave", "nn", "bars", "hist", "scatter", "errbar", "contour",
+            "part", "wire", "block", "frame", "wave", "nn", "bars", "hist", "scatter", "errbar", "contour", "sketch",
         };
 
         public readonly Transform Stage;
@@ -800,7 +800,7 @@ namespace Vcl
         {
             "pt", "line", "arrow", "path", "poly", "rect", "circle", "angle", "text", "tex", "node", "edge", "img",
             "axes", "plot", "surf", "box", "sphere", "cyl", "model", "svg", "fig", "part", "wire", "block", "frame", "code", "table", "wave",
-            "nn", "grid", "bits", "bars", "hist", "scatter", "errbar", "band", "contour",
+            "nn", "grid", "bits", "bars", "hist", "scatter", "errbar", "band", "contour", "sketch",
         };
 
         Task Handle(Cmd c)
