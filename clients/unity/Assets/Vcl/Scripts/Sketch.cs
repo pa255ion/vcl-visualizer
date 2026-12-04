@@ -101,7 +101,7 @@ namespace Vcl
                 if (stroke.HasValue && polys.Count > 0)
                 {
                     float w = Mathf.Clamp(pc.StrokeWidth, 0.035f, 0.3f);
-                    var st = new Stroke(e.Body, stroke.Value, w, pc.Dash);
+                    var st = new Stroke(e.Body, stroke.Value, w, pc.Dash, false, pc.Dash ? null : c.Str("pen")); // pen=: every undashed stroke thins at its ends
                     st.Obj.transform.localPosition = new Vector3(0, 0, z - 0.001f);
                     e.Strokes.Add(st);
                     tints.Add(e.TrackT(st.Material, "stroke", pc.StrokeAlpha));
@@ -154,8 +154,8 @@ namespace Vcl
                     {
                         float len = it.End - it.Start, local = d - it.Start;
                         it.Stroke.Set(local >= len ? it.Polys : local <= 0 ? new List<List<Vector3>>() : Draw.Partial(it.Polys, local / len));
-                        foreach (var lr in it.Stroke.Obj.GetComponentsInChildren<LineRenderer>(true))
-                            lr.localBounds = SortBounds(0);
+                        foreach (var r in it.Stroke.Obj.GetComponentsInChildren<Renderer>(true))
+                            r.localBounds = SortBounds(0);
                     }
                     if (it.Fill != null) it.Fill.BaseAlpha = it.FillBase * Mathf.Clamp01((d - it.End) / ramp);
                 }

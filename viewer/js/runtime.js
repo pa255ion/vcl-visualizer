@@ -838,8 +838,8 @@ for (const op of ['pt', 'line', 'arrow', 'path', 'poly', 'rect', 'circle', 'angl
 const BUILD = {};
 
 /** Shared machinery for anything made of strokes (+ optional heads/fill). */
-function strokeEntity(e, spec, { width = 0.06, color = FG, dash = false, fillColor = null, fillOpacity = 0.2, heads = {} } = {}) {
-  const stroke = e.own(new D.Stroke({ color, width, dash }));
+function strokeEntity(e, spec, { width = 0.06, color = FG, dash = false, fillColor = null, fillOpacity = 0.2, heads = {}, pen = e.cmd?.pen } = {}) {
+  const stroke = e.own(new D.Stroke({ color, width, dash: pen && pen !== 'even' ? false : dash, pen }));
   e.track(stroke.material, 'stroke');
   e.body.add(stroke.obj);
   const headSize = Math.max(0.2, width * 4.2);

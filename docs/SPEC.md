@@ -170,6 +170,7 @@ Every drawing op accepts: `color=C` `opacity=N` `fx=draw|fade|grow|pop|none`
 | `ellipse` | `P V` | centre, radii `rx,ry`; `rot=deg` (turned counter-clockwise) `fill=C` `width=N` `dash=bool` |
 | `arc` | `P N R` | centre, radius, `from..to` in degrees (0 is right, 90 up; counter-clockwise, so `300..420` crosses 0); `head=end\|start\|both` (arrow heads, for turning) `width=N` `dash=bool`. Anchors `start`, `end` |
 | `angle` | `P P P` | marks the angle at the middle point between the other two; `radius=N` `right=bool` `width=N` `dash=bool` |
+| `pen=` | | on `line`, `arrow`, `path`, `poly`, `rect`, `circle`, `ellipse`, `arc` and `sketch` (all its strokes): `even` (default), `taper` (thins to points at both ends, like an inked line; the moving tip tapers while it is drawn), `brush` (tapers, and swells and eases like pen pressure). A tapered stroke is solid (`dash` is ignored, with a warning); a 3D path stays even |
 | `divide` | `P P` | a segment split into equal parts with a tick at each division: `n=N` parts (default 2) `labels="a,b,c"` (one per part, beside it) `tick=N` (length, default 0.25) `segment=false` (ticks only) `width=N` `dash=bool`. Pins `P0`…`Pn` (`d.P1`), so other things can line up with them |
 | `text` | `P S` | `size=N` (cap height, default 0.5) `align=left|center|right` |
 | `tex` | `P S` | LaTeX; `size=N` |

@@ -89,7 +89,7 @@ namespace Vcl
         /// <summary>Shared machinery for anything made of strokes (+ optional heads/fill).</summary>
         void StrokeEntity(Entity e, Func<StrokeSpec> spec, StrokeOpts o)
         {
-            var stroke = new Stroke(e.Body, o.Color, o.Width, o.Dash, e.In3D);
+            var stroke = new Stroke(e.Body, o.Color, o.Width, o.Dash, e.In3D, e.Cmd?.Str("pen"));
             e.Strokes.Add(stroke);
             e.Track(stroke.Material, "stroke");
             float headSize = Mathf.Max(0.2f, o.Width * 4.2f);

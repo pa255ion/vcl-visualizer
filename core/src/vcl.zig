@@ -112,6 +112,8 @@ const draw_keys = [_]Param{
 
 const width = P("width", .num);
 const dash = P("dash", .boolean);
+/// How a stroke is drawn: even (default), taper (thin at both ends), brush (and pressure-like).
+const pen = W("pen", &.{ "even", "taper", "brush" });
 const fill = P("fill", .color);
 const size = P("size", .num);
 const wire = P("wire", .boolean);
@@ -157,15 +159,15 @@ pub const ops = [_]Op{
     .{ .name = "fill", .kind = .flow, .pos = &.{ P("q", .str), P("text", .str) }, .keys = &.{ P("explain", .str), P("predict", .boolean), P("from", .str), P("hide", .str) }, .dur = 0, .replay = false, .question = true },
     // 2D
     .{ .name = "pt", .kind = .draw, .pos = &.{P("at", .point)}, .keys = &.{size}, .dur = 0.3 },
-    .{ .name = "line", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ width, dash }, .dur = 0.6 },
-    .{ .name = "arrow", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ width, dash, W("head", &.{ "end", "both" }) }, .dur = 0.6 },
-    .{ .name = "path", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 2 }}, .keys = &.{ width, dash, P("closed", .boolean), P("smooth", .boolean) }, .dur = 0.9 },
-    .{ .name = "poly", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 3 }}, .keys = &.{ fill, width, dash }, .dur = 0.6 },
-    .{ .name = "rect", .kind = .draw, .pos = &.{ P("at", .point), P("size", .vec) }, .keys = &.{ fill, width, dash, P("radius", .num) }, .dur = 0.6 },
-    .{ .name = "circle", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num) }, .keys = &.{ fill, width, dash }, .dur = 0.6 },
+    .{ .name = "line", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ pen, width, dash }, .dur = 0.6 },
+    .{ .name = "arrow", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ pen, width, dash, W("head", &.{ "end", "both" }) }, .dur = 0.6 },
+    .{ .name = "path", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 2 }}, .keys = &.{ pen, width, dash, P("closed", .boolean), P("smooth", .boolean) }, .dur = 0.9 },
+    .{ .name = "poly", .kind = .draw, .pos = &.{.{ .name = "pts", .ty = .point, .many = true, .min = 3 }}, .keys = &.{ pen, fill, width, dash }, .dur = 0.6 },
+    .{ .name = "rect", .kind = .draw, .pos = &.{ P("at", .point), P("size", .vec) }, .keys = &.{ pen, fill, width, dash, P("radius", .num) }, .dur = 0.6 },
+    .{ .name = "circle", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num) }, .keys = &.{ pen, fill, width, dash }, .dur = 0.6 },
     // ellipse: radii rx,ry, turned rot= degrees; arc: radius and a span of angles (degrees, 0 = right, counter-clockwise).
-    .{ .name = "ellipse", .kind = .draw, .pos = &.{ P("at", .point), P("radii", .vec) }, .keys = &.{ fill, width, dash, P("rot", .num) }, .dur = 0.6 },
-    .{ .name = "arc", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num), P("span", .range) }, .keys = &.{ width, dash, W("head", &.{ "none", "end", "start", "both" }) }, .dur = 0.6 },
+    .{ .name = "ellipse", .kind = .draw, .pos = &.{ P("at", .point), P("radii", .vec) }, .keys = &.{ pen, fill, width, dash, P("rot", .num) }, .dur = 0.6 },
+    .{ .name = "arc", .kind = .draw, .pos = &.{ P("at", .point), P("r", .num), P("span", .range) }, .keys = &.{ pen, width, dash, W("head", &.{ "none", "end", "start", "both" }) }, .dur = 0.6 },
     // divide: a segment split into n equal parts, with ticks; pins P0…Pn; labels= one per part.
     .{ .name = "divide", .kind = .draw, .pos = &.{ P("from", .point), P("to", .point) }, .keys = &.{ P("n", .num), P("labels", .str), P("tick", .num), width, dash, P("segment", .boolean) }, .dur = 0.8 },
     .{ .name = "angle", .kind = .draw, .pos = &.{ P("a", .point), P("vertex", .point), P("b", .point) }, .keys = &.{ P("radius", .num), P("right", .boolean), width, dash }, .dur = 0.5 },
@@ -176,7 +178,7 @@ pub const ops = [_]Op{
     .{ .name = "img", .kind = .draw, .pos = &.{ P("at", .point), P("url", .str) }, .keys = &.{size}, .dur = 0.6 },
     .{ .name = "svg", .kind = .draw, .pos = &.{ P("at", .point), P("src", .str) }, .keys = &.{size}, .dur = 0.6 },
     // A drawing in inline SVG, drawn stroke by stroke like a pen; elements with id= become parts.
-    .{ .name = "sketch", .kind = .draw, .pos = &.{ P("at", .point), P("src", .str) }, .keys = &.{size}, .dur = 2.5 },
+    .{ .name = "sketch", .kind = .draw, .pos = &.{ P("at", .point), P("src", .str) }, .keys = &.{ pen, size }, .dur = 2.5 },
     // a figure drawn by code (matplotlib, Octave) on the server: see `figKey`
     .{ .name = "data", .kind = .flow, .pos = &.{ W("lang", &.{ "python", "octave" }), P("code", .str) }, .dur = 0, .replay = false, .needs_name = true },
     .{ .name = "fig", .kind = .draw, .pos = &.{ P("at", .point), W("lang", &.{ "python", "octave" }), P("code", .str) }, .keys = &.{size}, .dur = 0.8 },
@@ -1138,6 +1140,8 @@ const LineParser = struct {
         if (std.mem.eql(u8, op.name, "fig") and std.mem.trim(u8, fieldStr(fields.items, "code").?, " \t\r\n").len == 0)
             return p.fail("fig: the code is empty; put it in a <<END block: f: fig 0,0 python <<END … END", .{});
         if (std.mem.eql(u8, op.name, "say") and !hasKey(keyed.items, "dur")) dur = speechDuration(fields.items[0].val.str);
+        if (fieldStr(fields.items, "pen")) |pn| if (!std.mem.eql(u8, pn, "even")) if (fieldVal(fields.items, "dash")) |d| if (d.boolean)
+            try p.warn("{s}: dash=true is ignored with pen={s} (a tapered stroke is drawn solid)", .{ op.name, pn });
         if (std.mem.eql(u8, op.name, "divide")) {
             // n defaults to 2 (halves); labels, if given, one per part.
             const nv = fieldVal(fields.items, "n");
@@ -3940,6 +3944,29 @@ test "drawing: ellipse, arc, divide, dash everywhere, on=sketch and sketch start
     try testing.expect(has(got, "\"line\":15,\"msg\":\"arc: range '30..30' must go from low to high"));
     try testing.expect(has(got, "{\"op\":\"divide\",\"id\":\"_4\",\"line\":16,"));
     try testing.expect(has(got, "\"line\":17,\"msg\":\"pt: 'c' is a circle, not axes, fig or sketch\""));
+}
+
+test "pen: taper and brush on strokes and sketches; dash is ignored with a pen" {
+    const got = try runLines(
+        \\line 0,0 3,0 pen=taper
+        \\f: sketch 0,-2 pen=brush <<END
+        \\<svg viewBox="0 0 10 10"><path d="M0 0 L10 10"/></svg>
+        \\END
+        \\arc 0,2 1 0..180 pen=brush dash=true
+        \\circle 0,0 1 pen=marker
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(has(got, "\"from\":[0,0,0],\"to\":[3,0,0],\"pen\":\"taper\"}"));
+    try testing.expect(has(got, "\"op\":\"sketch\",\"id\":\"f\""));
+    try testing.expect(has(got, "</svg>\",\"pen\":\"brush\"}"));
+    try testing.expect(has(got, "\"line\":5,\"msg\":\"arc: dash=true is ignored with pen=brush"));
+    try testing.expect(has(got, "\"line\":6,\"msg\":\"circle: 'pen' must be one of even|taper|brush"));
 }
 
 test "texExtent: fractions stack, matrices grow" {

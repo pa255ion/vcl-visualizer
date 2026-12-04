@@ -1,4 +1,4 @@
-# Drawing a head (docs/SPEC.md: ellipse, arc, divide, group fade, sphere + path in 3D).
+# Drawing a head (docs/SPEC.md: ellipse, arc, divide, pen=, group fade, sphere + path in 3D).
 # Light construction lines first, a confident line over them, then the guides
 # fade; the ball on the right turns to show why the guide lines curve.
 title "Drawing a head: ball and guides"
@@ -12,11 +12,11 @@ say "From hairline to chin, the face splits into thirds."
 thirds: divide -7.6,1.68 -7.6,-2.45 n=3 labels="forehead,nose,chin"
 guides: group c1 jaw mid brow
 say "Now the confident lines, built on the guides."
-face: ellipse -4,0 1.75,2.45 width=0.06
-eyeL: ellipse -4.75,0.15 0.42,0.18 width=0.05
-& eyeR: ellipse -3.25,0.15 0.42,0.18 width=0.05
-nose: arc -4,-0.95 0.32 200..340 width=0.05
-mouth: arc -4,-1.45 0.6 225..315 width=0.05
+face: ellipse -4,0 1.75,2.45 width=0.08 pen=taper
+eyeL: ellipse -4.75,0.15 0.42,0.18 width=0.06 pen=taper
+& eyeR: ellipse -3.25,0.15 0.42,0.18 width=0.06 pen=taper
+nose: arc -4,-0.95 0.32 200..340 width=0.07 pen=taper
+mouth: arc -4,-1.45 0.6 225..315 width=0.07 pen=brush
 fade guides 0.2
 say "The guides fade back; they did their job."
 d: data python <<END

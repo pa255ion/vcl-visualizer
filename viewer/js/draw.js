@@ -12,23 +12,108 @@ export function setLineResolution(w, h) {
   for (const m of lineMaterials) m.resolution.set(w, h);
 }
 
-/** Thick polyline(s) with world-space width. Width is in board units. */
+/** How wide a pen stroke is at distance `d` along a polyline of length `L` (0..1 of the
+ *  full width): `taper` thins to points at both ends; `brush` also swells and eases like
+ *  pressure (a gentle wave, different for each stroke). */
+export function penWidth(pen, d, L, width, seed = 0) {
+  const T = Math.min(L / 2.5, Math.max(0.18, width * 9)); // taper length
+  const ease = (x) => { const t = Math.min(1, Math.max(0, x)); return Math.sin((t * Math.PI) / 2); };
+  let f = ease(d / T) * ease((L - d) / T);
+  if (pen === 'brush') f *= 0.72 + 0.28 * Math.sin(d * 2.3 + seed) + 0.12 * Math.sin(d * 5.9 + seed * 1.7);
+  return Math.max(0, f);
+}
+
+/** A flat ribbon along each polyline, its width following `penWidth` (pen=taper|brush). */
+function ribbon(polylines, width, pen) {
+  const pos = [], idx = [];
+  for (const raw of polylines) {
+    if (raw.length < 2) continue;
+    // Short steps, so the width can change along a long straight segment too.
+    const step = Math.max(0.02, Math.min(0.08, width * 1.5));
+    const pl = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+      const n = Math.ceil(raw[i].distanceTo(raw[i - 1]) / step);
+      for (let k = 1; k <= n; k++) pl.push(raw[i - 1].clone().lerp(raw[i], k / n));
+    }
+    const s = [0];
+    for (let i = 1; i < pl.length; i++) s.push(s[i - 1] + pl[i].distanceTo(pl[i - 1]));
+    const L = s[s.length - 1];
+    if (L <= 1e-6) continue;
+    const seed = (pl[0].x * 12.9898 + pl[0].y * 78.233) % 6.283;
+    const base = pos.length / 3;
+    for (let i = 0; i < pl.length; i++) {
+      const a = pl[Math.max(0, i - 1)], b = pl[Math.min(pl.length - 1, i + 1)];
+      let tx = b.x - a.x, ty = b.y - a.y;
+      const tl = Math.hypot(tx, ty) || 1;
+      tx /= tl; ty /= tl;
+      // At a corner, widen along the bisector so the ribbon keeps its width (miter, capped).
+      let miter = 1;
+      if (i > 0 && i < pl.length - 1) {
+        const ux = pl[i].x - pl[i - 1].x, uy = pl[i].y - pl[i - 1].y, ul = Math.hypot(ux, uy) || 1;
+        const cos = (ux / ul) * tx + (uy / ul) * ty;
+        miter = Math.min(1.2, 1 / Math.max(0.5, cos)); // pens thin a little at sharp turns, never spike
+      }
+      const h = (width / 2) * penWidth(pen, s[i], L, width, seed) * miter;
+      const p = pl[i];
+      pos.push(p.x - ty * h, p.y + tx * h, p.z, p.x + ty * h, p.y - tx * h, p.z);
+      if (i > 0) {
+        const k = base + 2 * (i - 1);
+        idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Thick polyline(s) with world-space width. Width is in board units. `pen=taper|brush`
+ *  draws flat polylines as ribbons that thin at the ends (3D ones stay even). */
 export class Stroke {
-  constructor({ color = '#e8edf3', width = 0.06, dash = false } = {}) {
+  constructor({ color = '#e8edf3', width = 0.06, dash = false, pen = 'even' } = {}) {
+    this.pen = pen && pen !== 'even' ? pen : null;
+    this.width = width;
     this.dash = dash;
-    this.material = new LineMaterial({
+    this.lineMaterial = new LineMaterial({
       color, linewidth: width * STAGE_SCALE, worldUnits: true, transparent: true, depthWrite: false,
       dashed: dash, dashSize: 0.22, gapSize: 0.14,
     });
-    this.material.resolution.set(window.innerWidth, window.innerHeight);
-    lineMaterials.add(this.material);
-    this.obj = new LineSegments2(new LineSegmentsGeometry(), this.material);
-    this.obj.renderOrder = 2;
-    this.obj.frustumCulled = false;
+    this.lineMaterial.resolution.set(window.innerWidth, window.innerHeight);
+    lineMaterials.add(this.lineMaterial);
+    this.lineObj = new LineSegments2(new LineSegmentsGeometry(), this.lineMaterial);
+    this.lineObj.renderOrder = 2;
+    this.lineObj.frustumCulled = false;
+    if (!this.pen) {
+      this.material = this.lineMaterial; // what the runtime colours, highlights and fades
+      this.obj = this.lineObj;
+      return;
+    }
+    this.material = new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.ribbonObj = new THREE.Mesh(new THREE.BufferGeometry(), this.material);
+    this.ribbonObj.renderOrder = 2;
+    this.ribbonObj.frustumCulled = false;
+    this.obj = this.ribbonObj;
+    // A 3D path falls back to the even line, which follows the ribbon's colour and opacity.
+    this.lineObj.onBeforeRender = () => {
+      this.lineMaterial.color.copy(this.material.color);
+      this.lineMaterial.opacity = this.material.opacity;
+    };
   }
 
   /** polylines: array of arrays of Vector3. */
   set(polylines) {
+    if (this.pen) {
+      const flat = polylines.every((pl) => pl.every((p) => Math.abs(p.z - pl[0].z) < 1e-6));
+      if (flat) {
+        if (this.obj !== this.ribbonObj) this.swap(this.ribbonObj);
+        this.ribbonObj.geometry.dispose();
+        this.ribbonObj.geometry = ribbon(polylines, this.width, this.pen);
+        this.ribbonObj.visible = polylines.some((pl) => pl.length > 1);
+        return;
+      }
+      if (this.obj === this.ribbonObj) this.swap(this.lineObj); // a 3D path: an even line
+    }
     const arr = [];
     for (const pl of polylines)
       for (let i = 0; i + 1 < pl.length; i++) {
@@ -36,18 +121,29 @@ export class Stroke {
         arr.push(a.x, a.y, a.z, b.x, b.y, b.z);
       }
     // New geometry each time: LineSegmentsGeometry doesn't resize cleanly.
-    this.obj.geometry.dispose();
+    this.lineObj.geometry.dispose();
     const g = new LineSegmentsGeometry();
     if (arr.length) g.setPositions(arr);
-    this.obj.geometry = g;
-    this.obj.visible = arr.length > 0;
-    if (this.dash && arr.length) this.obj.computeLineDistances();
+    this.lineObj.geometry = g;
+    this.lineObj.visible = arr.length > 0;
+    if (this.dash && arr.length) this.lineObj.computeLineDistances();
+  }
+
+  /** Show `o` in place of the current object (same parent, same place). */
+  swap(o) {
+    const cur = this.obj;
+    o.position.copy(cur.position);
+    o.renderOrder = cur.renderOrder;
+    cur.parent?.add(o);
+    cur.removeFromParent();
+    this.obj = o;
   }
 
   dispose() {
-    lineMaterials.delete(this.material);
-    this.obj.geometry.dispose();
-    this.material.dispose();
+    lineMaterials.delete(this.lineMaterial);
+    this.lineObj.geometry.dispose();
+    this.lineMaterial.dispose();
+    if (this.ribbonObj) { this.ribbonObj.geometry.dispose(); this.material.dispose(); }
   }
 }
 

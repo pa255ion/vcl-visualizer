@@ -4,6 +4,7 @@
 // Coordinates: board units, Unity axes (x right, y up, z AWAY from the
 // learner). IR points have z toward the learner; Runtime.B() flips it.
 using System.Collections.Generic;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 
@@ -507,10 +508,18 @@ namespace Vcl
         readonly List<LineRenderer> lines = new List<LineRenderer>();
         public int Order = 2;
 
-        public Stroke(Transform parent, Color color, float width, bool dash = false, bool faceView = false)
+        /// <summary>pen=taper|brush: flat polylines are drawn as a ribbon mesh that thins at the ends
+        /// (and swells like pressure for brush); 3D ones stay even lines. Pens are never dashed.</summary>
+        readonly string pen;
+        MeshRenderer ribbon;
+        Mesh ribbonMesh;
+
+        public Stroke(Transform parent, Color color, float width, bool dash = false, bool faceView = false, string pen = null)
         {
             Obj = Draw.Child(parent, "stroke");
             Width = width;
+            this.pen = pen == "taper" || pen == "brush" ? pen : null;
+            if (this.pen != null) dash = false;
             this.dash = dash;
             this.faceView = faceView;
             Material = Draw.Unlit(color, 3002);
@@ -524,6 +533,25 @@ namespace Vcl
 
         public void Set(List<List<Vector3>> polys)
         {
+            if (pen != null)
+            {
+                bool flat = polys.All(pl => pl.All(v => Mathf.Abs(v.z - pl[0].z) < 1e-6f));
+                if (flat)
+                {
+                    foreach (var l in lines) l.enabled = false;
+                    if (!ribbon)
+                    {
+                        ribbonMesh = new Mesh { name = "pen" };
+                        ribbonMesh.MarkDynamic();
+                        ribbon = Draw.MeshObject(Obj.transform, "pen", ribbonMesh, Material, Order);
+                    }
+                    ribbon.sortingOrder = Order;
+                    BuildRibbon(ribbonMesh, polys, Width, pen);
+                    ribbon.enabled = ribbonMesh.vertexCount > 0;
+                    return;
+                }
+                if (ribbon) ribbon.enabled = false; // a 3D path: an even line
+            }
             int n = 0;
             foreach (var pl in polys)
             {
@@ -544,6 +572,77 @@ namespace Vcl
         {
             float w = faceView ? Width * Obj.transform.lossyScale.x : Width;
             foreach (var lr in lines) lr.widthMultiplier = w;
+        }
+
+        /// <summary>How wide a pen stroke is at distance d along a polyline of length L (0..1 of the full
+        /// width): taper thins to points at both ends; brush also swells and eases like pressure.</summary>
+        public static float PenWidth(string pen, float d, float L, float width, float seed = 0)
+        {
+            float T = Mathf.Min(L / 2.5f, Mathf.Max(0.18f, width * 9)); // taper length
+            float Ease(float x) => Mathf.Sin(Mathf.Clamp01(x) * Mathf.PI / 2);
+            float f = Ease(d / T) * Ease((L - d) / T);
+            if (pen == "brush") f *= 0.72f + 0.28f * Mathf.Sin(d * 2.3f + seed) + 0.12f * Mathf.Sin(d * 5.9f + seed * 1.7f);
+            return Mathf.Max(0, f);
+        }
+
+        /// <summary>A flat ribbon along each polyline, its width following PenWidth.</summary>
+        static void BuildRibbon(Mesh mesh, List<List<Vector3>> polys, float width, string pen)
+        {
+            var pos = new List<Vector3>();
+            var idx = new List<int>();
+            float step = Mathf.Max(0.02f, Mathf.Min(0.08f, width * 1.5f));
+            foreach (var raw in polys)
+            {
+                if (raw.Count < 2) continue;
+                // Short steps, so the width can change along a long straight segment too.
+                var pl = new List<Vector3> { raw[0] };
+                for (int i = 1; i < raw.Count; i++)
+                {
+                    int n = Mathf.CeilToInt(Vector3.Distance(raw[i], raw[i - 1]) / step);
+                    for (int k = 1; k <= n; k++) pl.Add(Vector3.Lerp(raw[i - 1], raw[i], k / (float)n));
+                }
+                var s = new float[pl.Count];
+                for (int i = 1; i < pl.Count; i++) s[i] = s[i - 1] + Vector3.Distance(pl[i], pl[i - 1]);
+                float L = s[pl.Count - 1];
+                if (L <= 1e-6f) continue;
+                float seed = (pl[0].x * 12.9898f + pl[0].y * 78.233f) % 6.283f; // JS-style remainder (sign of dividend)
+                int b0 = pos.Count;
+                for (int i = 0; i < pl.Count; i++)
+                {
+                    Vector3 a = pl[Mathf.Max(0, i - 1)], b = pl[Mathf.Min(pl.Count - 1, i + 1)];
+                    float tx = b.x - a.x, ty = b.y - a.y;
+                    float tl = Mathf.Sqrt(tx * tx + ty * ty);
+                    if (tl == 0) tl = 1;
+                    tx /= tl; ty /= tl;
+                    // At a corner, widen along the bisector (miter, capped: thins a little at sharp turns, never spikes).
+                    float miter = 1;
+                    if (i > 0 && i < pl.Count - 1)
+                    {
+                        float ux = pl[i].x - pl[i - 1].x, uy = pl[i].y - pl[i - 1].y, ul = Mathf.Sqrt(ux * ux + uy * uy);
+                        if (ul == 0) ul = 1;
+                        float cos = ux / ul * tx + uy / ul * ty;
+                        miter = Mathf.Min(1.2f, 1 / Mathf.Max(0.5f, cos));
+                    }
+                    float h = width / 2 * PenWidth(pen, s[i], L, width, seed) * miter;
+                    var p = pl[i];
+                    pos.Add(new Vector3(p.x - ty * h, p.y + tx * h, p.z));
+                    pos.Add(new Vector3(p.x + ty * h, p.y - tx * h, p.z));
+                    if (i > 0)
+                    {
+                        int k = b0 + 2 * (i - 1);
+                        idx.Add(k); idx.Add(k + 1); idx.Add(k + 2);
+                        idx.Add(k + 1); idx.Add(k + 3); idx.Add(k + 2);
+                    }
+                }
+            }
+            mesh.Clear();
+            mesh.indexFormat = pos.Count > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
+            mesh.SetVertices(pos);
+            var cols = new Color[pos.Count];
+            for (int i = 0; i < cols.Length; i++) cols[i] = Color.white; // the unlit shader multiplies by vertex colour
+            mesh.colors = cols;
+            mesh.SetTriangles(idx, 0);
+            mesh.RecalculateBounds();
         }
 
         LineRenderer NewLine()

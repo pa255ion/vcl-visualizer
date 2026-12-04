@@ -20,7 +20,7 @@ short prose and short fences: say something, show it, say the next thing.
 title "S"                      say "S"            wait N            clear          del a b        board W,H[,D]
 point P | point                (teacher points at P; bare `point` stops)
 pt P size=N                    line P P           arrow P P head=both          path P P P… smooth=true closed=true
-poly P P P… fill=C             rect P w,h fill=C radius=N              circle P r fill=C       (all: width=N dash=true)
+poly P P P… fill=C             rect P w,h fill=C radius=N              circle P r fill=C       (all: width=N dash=true pen=taper|brush)
 ellipse P rx,ry rot=deg        arc P r from..to head=end (degrees, 0 right, ccw; a.start a.end)
 divide A B n=3 labels="a,b,c"  equal parts with ticks; pins d.P0…d.P3 (proportions: facial thirds, 7½ heads)
 angle A V B right=true         text P "S" size=N align=left|center|right   tex P "LaTeX" size=N
@@ -53,7 +53,7 @@ END
    parts/pins: every id= (f.stem, f.petals, f.petal: nested ids are in each); hl, point, arrow, pick work on them
 ```
 **Define once, use many times:** `def flower sketch size=3 <<END … END` draws nothing; `f1: use flower -4,0` and `f2: use flower 3,-1 size=2` place copies (keys replace the defined ones; each copy has its own parts, f1.petals). Definitions outlive `clear`. Use them for anything drawn more than once, and for drawings from the [library] line (those are already defined: just `use` them).
-**Drawing lessons:** draw light construction first (`dash=true width=0.03 color=gray`), group it (`guides: group c1 mid brow`), put the confident lines over it, then `fade guides 0.2`. Annotate inside a sketch exactly with its own coordinates, `pt 120,80 on=f` and `arrow 6,3 120,80 on=f`, or its parts' pins `f.eye`, `f.midline_start`, `f.midline_end`. Mirror a part inside the SVG instead of drawing it twice: `<g transform="translate(200,0) scale(-1,1)"> … </g>` (viewBox width 200). For turning and tilting, a `sphere` with `path`s of 3D points around it (computed in `data python`), grouped and turned with `rot g 15,40,0`, shows how guide lines wrap.
+**Drawing lessons:** draw light construction first (`dash=true width=0.03 color=gray`), group it (`guides: group c1 mid brow`), put the confident lines over it (`pen=taper`, or `pen=brush` for a looser hand; a sketch takes `pen=` for all its strokes), then `fade guides 0.2`. Annotate inside a sketch exactly with its own coordinates, `pt 120,80 on=f` and `arrow 6,3 120,80 on=f`, or its parts' pins `f.eye`, `f.midline_start`, `f.midline_end`. Mirror a part inside the SVG instead of drawing it twice: `<g transform="translate(200,0) scale(-1,1)"> … </g>` (viewBox width 200). For turning and tilting, a `sphere` with `path`s of 3D points around it (computed in `data python`), grouped and turned with `rot g 15,40,0`, shows how guide lines wrap.
 **Sketch** what no other op draws (a flower, a cell, a pulley, an animal): a few simple shapes in a flat, friendly style, light or coloured on the dark board, in the order you would draw them (that is the order they appear). Give an id to each part you will name, point at or ask about (plain names, not `center`/`top`/`left`…), put words on with `text` or arrows, not `<text>`, and keep it to about 5–25 shapes. Use `svg` for detailed art from a file.
 
 **Engineering diagrams** (pins are points: `R1.a`, `U1.y`, `cpu.clk`)

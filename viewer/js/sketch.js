@@ -127,7 +127,9 @@ export function addSketch(BUILD, { FG, labelFor }) {
       if (stroke) {
         const w = Math.min(0.3, Math.max(0.035, (style.strokeWidth ?? 1) * s));
         const da = node && (node.getAttribute('stroke-dasharray') ?? /stroke-dasharray\s*:\s*([^;]+)/.exec(node.getAttribute('style') ?? '')?.[1]);
-        const st = e.own(new D.Stroke({ color: stroke, width: w, dash: !!da && da.trim() !== 'none' }));
+        // pen=taper|brush on the sketch: every stroke thins at its ends (dashes stay even).
+        const dashed = !!da && da.trim() !== 'none';
+        const st = e.own(new D.Stroke({ color: stroke, width: w, dash: dashed, pen: dashed ? 'even' : c.pen }));
         st.material.opacity = (style.strokeOpacity ?? 1) * (style.opacity ?? 1);
         e.track(st.material, 'stroke');
         st.obj.position.z = z + 0.0005;
