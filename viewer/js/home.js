@@ -61,6 +61,7 @@ function connect() {
     hello();
     send({ cmd: 'sessions' });
     send({ cmd: 'review' });
+    send({ cmd: 'library' });
   };
   ws.onmessage = (e) => {
     for (const line of String(e.data).split('\n')) {
@@ -86,7 +87,7 @@ function receive(m) {
     fresh = true;
     state = m;
     renderTutor();
-    if (was !== m.session.id || m.busy === false) { send({ cmd: 'sessions' }); send({ cmd: 'review' }); }
+    if (was !== m.session.id || m.busy === false) { send({ cmd: 'sessions' }); send({ cmd: 'review' }); send({ cmd: 'library' }); }
   } else if (m.kind === 'note') {
     if (state) state.notes.push(m.note);
     review.unshift({ ...m.note, session: state?.session.id, title: state?.session.title });
@@ -94,6 +95,8 @@ function receive(m) {
     renderReview();
   } else if (m.kind === 'sessions') { sessions = m.list; renderSessions(); }
   else if (m.kind === 'review') { review = m.notes; renderReview(); }
+  else if (m.kind === 'library') renderLibrary(m.items);
+  else if (m.kind === 'kept') send({ cmd: 'library' });
   else if (m.kind === 'doc') { openDoc(m); if (m.what === 'summary') resetSummary(); }
   else if (m.kind === 'error') { resetSummary(); alert(m.text); }
 }
@@ -198,6 +201,27 @@ function renderSessions() {
       el('div', { className: 'main' }, el('span', { textContent: s.title || 'Untitled' }),
         el('small', { textContent: `${when(s.updated || s.started)} · ${plural(s.turns, 'turn')} · ${plural(s.notes, 'note')}${current ? ' · open now' : ''}` })),
       el('div', { className: 'side' }, resume, notes));
+  }));
+}
+
+// ── the drawing library ──
+function renderLibrary(items) {
+  $('#library-count').textContent = items.length || '';
+  if (!items.length) { $('#drawings').replaceChildren(el('p', { className: 'empty', textContent: live && state ? 'Nothing kept yet: keep a drawing from the Tutor panel on the board, or ask the teacher to keep one.' : 'Start the tutor to see the library.' })); return; }
+  $('#drawings').replaceChildren(...items.map((i) => {
+    // SVG shown as an image (no scripts run in an <img>).
+    const pic = el('div', { className: 'pic' }, i.src
+      ? el('img', { alt: i.name, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(/xmlns=/.test(i.src) ? i.src : i.src.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"'))}` })
+      : el('span', { textContent: i.op }));
+    const place = el('button', { className: 'btn small', textContent: 'Show on board', title: `Place it on the board (use ${i.name} 0,0)` });
+    place.onclick = async () => {
+      await fetch(`${base}/vcl`, { method: 'POST', body: `${i.name}_${Date.now() % 1000}: use ${i.name} 0,0\n` }).catch(() => {});
+      location.href = './';
+    };
+    const remove = el('button', { className: 'btn small', textContent: 'Remove' });
+    remove.onclick = () => { if (confirm(`Remove "${i.name}" from the library? (Lessons that use it will need it defined again.)`)) send({ cmd: 'unkeep', name: i.name }); };
+    return el('div', { className: 'drawing' }, pic, el('b', { textContent: i.name }), el('small', { textContent: i.about || i.op }),
+      el('div', { className: 'row' }, place, remove));
   }));
 }
 

@@ -4,7 +4,8 @@
 // (an element inside several is in each):
 // `hl f.petal`, `pick … f.stem f.leaf`, and a pin at its centre (`arrow n.left f.stem`).
 // Near-black strokes and fills become the board's chalk colour (the board is dark);
-// a shape with neither stroke nor fill is drawn as a chalk outline.
+// a shape with neither stroke nor fill is drawn as a chalk outline. color= draws
+// it all in one colour (a variant of a kept drawing: use house 3,0 color=orange).
 import * as THREE from 'three';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import * as D from './draw.js';
@@ -89,6 +90,8 @@ export function addSketch(BUILD, { FG, labelFor }) {
       let fill = fillSet ? chalk(style.fill, FG) : null;
       let stroke = strokeSet ? chalk(style.stroke, FG) : null;
       if (!fillSet && !strokeSet) stroke = FG; // unstyled: a chalk outline, as on a board
+      // color=: the whole drawing in that colour (its fills keep their own opacity).
+      if (c.color) { if (fill) fill = c.color; if (stroke) stroke = c.color; }
       const polys = path.subPaths.map((sp) => {
         const pts = sp.getPoints(24).map(map);
         if (sp.autoClose && pts.length > 2 && !pts[0].equals(pts[pts.length - 1])) pts.push(pts[0].clone());

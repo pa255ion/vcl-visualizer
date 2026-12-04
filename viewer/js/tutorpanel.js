@@ -36,6 +36,13 @@ export class TutorPanel {
     };
     $('#t-summary').onclick = () => { this.waitingSummary = true; $('#t-summary').disabled = true; $('#t-summary').textContent = 'Writing…'; this.send({ cmd: 'summary' }); };
     for (const what of ['transcript', 'notes', 'summary']) $(`#t-open-${what}`).onclick = () => this.send({ cmd: 'get', what });
+    $('#t-keep').onclick = () => {
+      const id = $('#t-keep-id').value, name = $('#t-keep-name').value.trim();
+      if (!id) return this.log('warning', 'nothing on the board to keep yet');
+      if (!/^[A-Za-z_]\w*$/.test(name)) return this.log('warning', 'give it a plain name: letters, digits, _');
+      this.send({ cmd: 'keep', id, name });
+      $('#t-keep-name').value = '';
+    };
     $('#t-model').onchange = (e) => this.send({ cmd: 'set', model: e.target.value });
     $('#t-effort').onchange = (e) => this.send({ cmd: 'set', effort: e.target.value });
 
@@ -56,7 +63,7 @@ export class TutorPanel {
   show(on) {
     this.el.hidden = !on;
     this.btn.setAttribute('aria-expanded', String(on));
-    if (on) this.hello();
+    if (on) { this.hello(); this.send({ cmd: 'library' }); }
   }
 
   /** Server connection changed. */
@@ -89,6 +96,7 @@ export class TutorPanel {
     if (m.from !== 'tutor') return;
     if (m.kind === 'state') {
       this.fresh = true;
+      if (this.state?.busy && !m.busy && !this.el.hidden) this.send({ cmd: 'library' }); // a turn ended: new drawings
       this.state = m;
       this.render();
     } else if (m.kind === 'note' && this.state) {
@@ -96,6 +104,11 @@ export class TutorPanel {
       this.renderNotes();
       this.btn.classList.add('ping');
       setTimeout(() => this.btn.classList.remove('ping'), 1200);
+    } else if (m.kind === 'library') {
+      this.renderLibrary(m);
+    } else if (m.kind === 'kept') {
+      this.log('info', `kept ${m.id} as ${m.name}: later sessions can place it with use ${m.name}`);
+      this.send({ cmd: 'library' });
     } else if (m.kind === 'sessions') {
       this.renderSessions(m.list, m.current);
     } else if (m.kind === 'doc') {
@@ -154,6 +167,17 @@ export class TutorPanel {
     if (!this.waitingSummary) $('#t-summary').disabled = !s.session.title;
     this.renderNotes();
     if (!$('#t-sessions').hidden) this.send({ cmd: 'sessions' });
+  }
+
+  /** The drawings that can be kept, and those already kept. */
+  renderLibrary(m) {
+    const sel = this.q('#t-keep-id');
+    const was = sel.value;
+    sel.replaceChildren(...(m.keepable.length ? m.keepable.map((k) => new Option(`${k.id} (${k.op})`, k.id)) : [new Option('nothing named on the board', '')]));
+    if (m.keepable.some((k) => k.id === was)) sel.value = was;
+    this.q('#t-library').textContent = m.items.length
+      ? `In the library: ${m.items.map((i) => i.name).join(', ')}. Claude can place them with use NAME; the Home page shows them.`
+      : 'Nothing kept yet. Keep a drawing to reuse it in later lessons, or ask the teacher to keep one.';
   }
 
   /** Where the session lives and how to open it again. */

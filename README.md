@@ -143,6 +143,13 @@ node tools/tutor/tutor.mjs             # --effort low for snappier replies; --mo
   of everything the teacher noted to revisit across sessions (**Revisit**
   resumes that session and asks about it), lessons and the library, saved
   sessions with their study notes and transcripts, and the tools.
+* **Drawing library:** drawings kept for later lessons, in
+  `~/.local/share/vcl/tutor/library/NAME.vcl`, each a `def`. Keep one from the
+  Tutor panel (pick a named drawing on the board, give it a name), or the
+  teacher keeps one itself (a ```` ```keep ```` fence). The tutor loads them
+  into the server and lists them to Claude, which places them with
+  `use NAME x,y` (`size=`, `color=` for variants) instead of drawing them again.
+  Home shows them with previews.
 * **Reasoning:** while a question is open in a live session, a box under the
   card takes the learner's reasoning (optional); it goes with the answer, so
   the teacher responds to the thinking, not just the pick.
@@ -161,6 +168,8 @@ node tools/tutor/tutor.mjs             # --effort low for snappier replies; --mo
   * `summary.md`: study notes written on request (**Write study notes**, or
     `/notes`): covered, revisit (with a question to test it), misconceptions,
     next.
+  * `board.vcl`: the board as it stood (Claude's drawing commands since the
+    last `clear`); resuming the session redraws it at once.
   * `session.json`, and `messages.json` for API sessions.
 
   Resume with the panel, `/resume`, or `--resume ID|last`. Through Claude Code

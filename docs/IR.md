@@ -13,7 +13,7 @@ everything: names exist, types are right, and `plot`'s axes really are axes.
 |---|---|---|
 | `GET /ws` (WebSocket) | server → client | one IR object per text message |
 | `GET /ws` | client → server | VCL text chunks (lines run when their `\n` arrives). `?mode=mixed` for prose + fences, `?listen=0` for send-only producers |
-| `POST /vcl?mode=&pace=` | client → server | VCL text; reply is plain-text diagnostics. `pace=MS` sleeps between lines to mimic streaming |
+| `POST /vcl?mode=&pace=&instant=` | client → server | VCL text; reply is plain-text diagnostics. `pace=MS` sleeps between lines to mimic streaming; `instant=1` runs it all and sends viewers one `replay` of the whole scene (a board restored at once) |
 | `GET /scene` | server → client | `{"cmds":[…]}`: everything needed to rebuild the current scene |
 | `POST /ask` | client → server | a learner question (plain text); broadcast as an `ask` event |
 | `POST /status` | tutor → server | `thinking` or `idle`; broadcast as a `status` event |
@@ -24,11 +24,17 @@ everything: names exist, types are right, and `plot`'s axes really are axes.
 **Tutor panel messages** (`POST /tutor` bodies; everyone connected sees them):
 - viewer → tutor, `"from":"viewer"`, `cmd`: `hello` (send your state), `sessions`,
   `resume` + `id`, `new`, `summary` (write study notes), `get` + `what`
-  (`transcript`, `notes`, `summary`), `set` + `model` and/or `effort`.
+  (`transcript`, `notes`, `summary`) and maybe `id` (an earlier session's),
+  `review` (notes from all sessions), `library` (kept drawings, and what on the
+  board can be kept), `keep` + `id` + `name` [+ `about`], `unkeep` + `name`,
+  `set` + `model` and/or `effort`.
 - tutor → viewers, `"from":"tutor"`, `kind`: `state` (`via`, `model`, `effort`,
   `models`, `efforts`, `busy`, `session` {`id`, `title`, `started`, `turns`, `dir`},
   `notes` [{`tag`, `text`, `about`, `at`}]); `note` (one new note); `sessions`
-  (`list`, `current`); `doc` (`what`, `title`, `path`, `text`: Markdown); `error` (`text`).
+  (`list`, `current`); `doc` (`what`, `id`, `title`, `path`, `text`: Markdown); `review`
+  (`notes`, each with its `session` and `title`); `library` (`items` [{`name`, `op`,
+  `about`, `file`, `src` (a sketch's or svg's markup, for previews)}], `keepable`
+  [{`id`, `op`}]); `kept` (`name`, `id`); `error` (`text`).
   No answer to `hello` means no tutor is running.
 
 On connect, a listening WebSocket client first gets

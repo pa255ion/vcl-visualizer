@@ -220,3 +220,79 @@ test('via Claude Code: lesson, notes, transcript, panel, summary, resume', { ski
   assert.equal(runs[0].cwd, path.join(data, 'work'));
   assert.equal(flag(runs.at(-1).argv, '--resume'), id, 'the resumed session continues in Claude Code');
 });
+
+test('board saved per session and restored on resume; drawings kept in the library', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const logFile = path.join(data, 'fake-claude.jsonl');
+  const svg = '<svg viewBox="0 0 100 100"><g id="petals"><circle cx="50" cy="35" r="15"/></g><path id="stem" d="M50 50 L50 100"/></svg>';
+  const replies = [
+    `Here is a flower.\n\`\`\`vcl\ntitle "Flowers"\nf: sketch 0,0 size=3 <<END\n${svg}\nEND\nhl f.petals\nq1: quiz "Petals?" "yes" "no" answer=1\n\`\`\`\n\`\`\`keep\nflower f a small flower\n\`\`\`\nNice?\n`,
+    '```vcl\nclear\nt: text 0,2 "after the clear"\n```\nA fresh start.\n',
+    '```vcl\ng: use flower 3,0 size=2\n```\nAnother one.\n',
+  ];
+  const env = { ...process.env, FAKE_CLAUDE_REPLIES: JSON.stringify(replies), FAKE_CLAUDE_LOG: logFile };
+  delete env.ANTHROPIC_API_KEY;
+  let stderr = '';
+  const start = () => {
+    const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data,
+      '--claude-bin', path.join(here, 'fake-claude.mjs')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    tutor.stderr.on('data', (d) => (stderr += d));
+    t.after(() => tutor.kill());
+    return tutor;
+  };
+  const tutor = start();
+  const seen = [];
+  const viewer = new WebSocket(base.replace('http', 'ws') + '/ws');
+  viewer.onmessage = (e) => { for (const l of String(e.data).split('\n')) if (l) seen.push(JSON.parse(l)); };
+  t.after(() => viewer.close());
+  await sleep(600);
+  const names = async () => (await (await fetch(base + '/scene')).json()).cmds.map((c) => c.id).filter((n) => n && !n.startsWith('_'));
+  const turns = async (n) => until(() => {
+    try { const [d] = readdirSync(path.join(data, 'sessions')); return JSON.parse(readFileSync(path.join(data, 'sessions', d, 'session.json'), 'utf8')).turns >= n; } catch { return false; }
+  }, 10000);
+
+  await fetch(base + '/ask', { method: 'POST', body: 'Draw a flower' });
+  assert.ok(await turns(1), `turn 1\n${stderr}`);
+  const lib = path.join(data, 'library', 'flower.vcl');
+  assert.ok(existsSync(lib), `kept\n${stderr}`);
+  const kept = readFileSync(lib, 'utf8');
+  assert.match(kept, /^# a small flower\ndef flower sketch size=3 <<END\n<svg/);
+  const [dir] = readdirSync(path.join(data, 'sessions'));
+  let board = readFileSync(path.join(data, 'sessions', dir, 'board.vcl'), 'utf8');
+  assert.match(board, /title "Flowers"/);
+  assert.match(board, /f: sketch 0,0 size=3 <<END/);
+  assert.doesNotMatch(board, /hl f|quiz|keep/);
+
+  await fetch(base + '/ask', { method: 'POST', body: 'Start again' });
+  assert.ok(await turns(2), `turn 2\n${stderr}`);
+  board = readFileSync(path.join(data, 'sessions', dir, 'board.vcl'), 'utf8');
+  assert.doesNotMatch(board, /sketch/);
+  assert.match(board, /t: text 0,2 "after the clear"/);
+
+  // Restart, wipe the board, resume: it comes back as it stood, at once (a replay).
+  tutor.kill();
+  await sleep(300);
+  await fetch(base + '/vcl', { method: 'POST', body: 'clear\n' });
+  start();
+  await sleep(800);
+  const id = JSON.parse(readFileSync(path.join(data, 'sessions', dir, 'session.json'), 'utf8')).id;
+  const replays = seen.filter((m) => m.op === 'replay').length;
+  await fetch(base + '/tutor', { method: 'POST', body: JSON.stringify({ from: 'viewer', cmd: 'resume', id }) });
+  assert.ok(await until(async () => (await names()).includes('t')), `restored\n${stderr}`);
+  assert.deepEqual(await names(), ['t']);
+  assert.ok(await until(() => seen.filter((m) => m.op === 'replay').length > replays), 'sent as a replay');
+
+  // The library is listed to Claude, and `use` works (the tutor loaded the def).
+  await fetch(base + '/ask', { method: 'POST', body: 'Another flower' });
+  assert.ok(await until(async () => (await names()).includes('g')), `use from the library\n${stderr}`);
+  const msgs = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.message);
+  assert.ok(msgs.at(-1).message.message.content.some((b) => /^\[library\] flower \(sketch: a small flower\)/.test(b.text)));
+  assert.match(readFileSync(msgs.length ? path.join(data, 'work', 'system.md') : '', 'utf8'), /```keep fence/);
+});

@@ -4,7 +4,8 @@
 // (and everything inside it) is a part (an element inside several is in each):
 // `hl f.petal`, `pick … f.stem f.leaf`, and a pin at its centre (`arrow n.left f.stem`).
 // Near-black strokes and fills become the chalk colour (the board is dark); a
-// shape with neither stroke nor fill is drawn as a chalk outline.
+// shape with neither stroke nor fill is drawn as a chalk outline. color= draws it
+// all in one colour (a variant of a kept drawing).
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -56,6 +57,8 @@ namespace Vcl
                 Color? fill = pc.FillSet ? Chalk(pc.Fill) : null;
                 Color? stroke = pc.StrokeSet ? Chalk(pc.Stroke) : null;
                 if (!pc.FillSet && !pc.StrokeSet) stroke = Draw.FG; // unstyled: a chalk outline, as on a board
+                // color=: the whole drawing in that colour (its fills keep their own opacity).
+                if (c.Has("color")) { var one = Draw.Hex(c.Str("color")); if (fill != null) fill = one; if (stroke != null) stroke = one; }
                 var polys = pc.Subpaths.Select(sp =>
                 {
                     var pl = new List<Vector3>(sp.pts);

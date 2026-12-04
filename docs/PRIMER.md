@@ -50,6 +50,7 @@ f: sketch P size=W <<END        a drawing in SVG, drawn like a pen (outlines in 
 END
    parts/pins: every id= (f.stem, f.petals, f.petal: nested ids are in each); hl, point, arrow, pick work on them
 ```
+**Define once, use many times:** `def flower sketch size=3 <<END … END` draws nothing; `f1: use flower -4,0` and `f2: use flower 3,-1 size=2` place copies (keys replace the defined ones; each copy has its own parts, f1.petals). Definitions outlive `clear`. Use them for anything drawn more than once, and for drawings from the [library] line (those are already defined: just `use` them).
 **Sketch** what no other op draws (a flower, a cell, a pulley, an animal): a few simple shapes in a flat, friendly style, light or coloured on the dark board, in the order you would draw them (that is the order they appear). Give an id to each part you will name, point at or ask about (plain names, not `center`/`top`/`left`…), put words on with `text` or arrows, not `<text>`, and keep it to about 5–25 shapes. Use `svg` for detailed art from a file.
 
 **Engineering diagrams** (pins are points: `R1.a`, `U1.y`, `cpu.clk`)

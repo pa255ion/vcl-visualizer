@@ -94,6 +94,15 @@
   #doc-body pre.code code { background: none; padding: 0; white-space: pre; }
   #doc-body .math svg { vertical-align: middle; } #doc-body .math.display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  .drawings { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .drawing { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); min-width: 0; }
+  .drawing .pic { height: 110px; border-radius: 8px; background: #0b1018; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .drawing .pic img { height: 100%; width: auto; max-width: 100%; object-fit: contain; padding: 6px; box-sizing: border-box; }
+  .drawing .pic span { color: var(--muted); font: 12px ui-monospace, monospace; }
+  .drawing b { font-size: 13.5px; overflow-wrap: anywhere; }
+  .drawing small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .drawing .row { display: flex; gap: 6px; margin-top: auto; }
+  code { font: 12px ui-monospace, monospace; background: #0b1018; padding: 1px 5px; border-radius: 4px; }
 </style>
 </head>
 <body>
@@ -165,6 +174,13 @@
     <section class="card span-4">
       <h2>Sessions <span class="count" id="session-count"></span></h2>
       <ul class="list scroll" id="sessions"><li class="empty">Saved conversations with the tutor appear here.</li></ul>
+    </section>
+
+    <!-- The drawing library -->
+    <section class="card span-12">
+      <h2>Drawing library <span class="count" id="library-count"></span></h2>
+      <p class="muted" style="margin:-4px 0 10px;font-size:13px">Drawings kept from lessons (by you, from the Tutor panel, or by the teacher). Claude sees this list and places them with <code>use NAME x,y</code>.</p>
+      <div class="drawings" id="drawings"><p class="empty">Nothing kept yet.</p></div>
     </section>
 
     <!-- Tools -->

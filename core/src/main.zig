@@ -15,8 +15,9 @@
 //!                     files with ```vcl fences; /library/index.json lists them
 //!   GET  /ws          WebSocket: receives IR; may also send VCL text chunks
 //!                     (?mode=mixed for prose+fences, ?listen=0 to only send)
-//!   POST /vcl         body = VCL text (?mode=mixed, ?pace=MS between lines);
-//!                     responds with plain-text diagnostics
+//!   POST /vcl         body = VCL text (?mode=mixed, ?pace=MS between lines,
+//!                     ?instant=1: no animation, viewers get one replay of the
+//!                     scene); responds with plain-text diagnostics
 //!   GET  /scene       current scene as {"cmds":[...]} (for late joiners/pollers)
 //!   POST /ask         a learner question → broadcast {"op":"ask","text":…}
 //!   POST /status      tutor state ("thinking"/"idle") → {"op":"status","text":…}
@@ -247,6 +248,12 @@ const Hub = struct {
     /// diagnostics also go to `sender` (if it is not listening already) and
     /// are appended as text to `report` (for HTTP callers). Caller holds the lock.
     fn ingest(h: *Hub, st: *vcl.Stream, chunk: []const u8, finish: bool, sender: ?*Client, report: ?*Report) !void {
+        return h.ingestOpt(st, chunk, finish, sender, report, true);
+    }
+
+    /// `live`: send each command to the viewers as it comes (else only record it;
+    /// the caller then sends a replay).
+    fn ingestOpt(h: *Hub, st: *vcl.Stream, chunk: []const u8, finish: bool, sender: ?*Client, report: ?*Report, live: bool) !void {
         var aw: Io.Writer.Allocating = .init(h.gpa);
         defer aw.deinit();
         try st.feed(&h.scene, chunk, &aw.writer);
@@ -262,6 +269,7 @@ const Hub = struct {
                 if (report) |r| r.cmds += 1;
                 try h.record(line);
                 if (std.mem.eql(u8, opName(line), "fig")) h.startFig(line);
+                if (!live) continue;
             }
             h.broadcast(line);
         }
@@ -681,7 +689,17 @@ fn route(hub: *Hub, req: *std.http.Server.Request, conn: *Conn, path: []const u8
         var report: Report = .{};
         defer report.text.deinit(gpa);
 
-        if (pace_ms <= 0) {
+        const instant = if (queryParam(query, "instant")) |v| std.mem.eql(u8, v, "1") else false;
+        if (instant) {
+            // Rebuild at once (a resumed session's board): run it all, then send
+            // the viewers the whole scene as one replay instead of animating it.
+            hub.lock();
+            defer hub.unlock();
+            try hub.ingestOpt(&st, body, true, null, &report, false);
+            const snap = try hub.snapshot(gpa, "{\"op\":\"replay\",\"cmds\":[");
+            defer gpa.free(snap);
+            hub.broadcast(snap);
+        } else if (pace_ms <= 0) {
             hub.lock();
             defer hub.unlock();
             try hub.ingest(&st, body, true, null, &report);

@@ -329,6 +329,9 @@ pub const Scene = struct {
     /// Values computed by `data` commands, as text: "d.x" → "1 2 3". Later
     /// lines (and prose) use them as {d.x}. They outlive `clear`.
     vars: std.StringHashMapUnmanaged([]u8) = .empty,
+    /// Drawings defined with `def` (name → the op and its arguments, and its block),
+    /// placed with `use`. They outlive `clear`.
+    defs: std.StringArrayHashMapUnmanaged(Def) = .empty,
     /// What runs a `data` command's code (the server, `vcl figs`; in the
     /// browser, a table of results computed ahead of time). Null: none.
     compute: ?Compute = null,
@@ -353,7 +356,22 @@ pub const Scene = struct {
             s.gpa.free(kv.value_ptr.*);
         }
         s.vars.deinit(s.gpa);
+        for (s.defs.keys(), s.defs.values()) |k, d| {
+            s.gpa.free(k);
+            d.free(s.gpa);
+        }
+        s.defs.deinit(s.gpa);
     }
+
+    pub const Def = struct {
+        op: []const u8, // static, from `ops`
+        args: []u8, // the arguments after the position, as written
+        body: ?[]u8,
+        fn free(d: Def, gpa: Allocator) void {
+            gpa.free(d.args);
+            if (d.body) |b| gpa.free(b);
+        }
+    };
 
     fn setVar(s: *Scene, name: []const u8, text: []const u8) !void {
         const v = try s.gpa.dupe(u8, text);
@@ -465,11 +483,102 @@ pub const Scene = struct {
         var arena_state = std.heap.ArenaAllocator.init(s.gpa);
         defer arena_state.deinit();
         var p: LineParser = .{ .scene = s, .arena = arena_state.allocator(), .line_no = line_no, .out = out, .body = body };
-        p.run(text) catch |err| switch (err) {
+        // def/use: a definition, or a line that becomes the defined op.
+        const run_text = s.defOrUse(&p, text, body) catch |err| switch (err) {
+            error.Bad => return p.emitDiag("error", p.err_msg),
+            error.OutOfMemory => return p.emitDiag("error", "out of memory"),
+            error.WriteFailed => return error.WriteFailed,
+        } orelse return;
+        p.run(run_text) catch |err| switch (err) {
             error.Bad => try p.emitDiag("error", p.err_msg),
             error.OutOfMemory => try p.emitDiag("error", "out of memory"),
             error.WriteFailed => return error.WriteFailed,
         };
+    }
+
+    /// `def NAME OP [args] [<<END …]`: remember a drawing (null: nothing more to run).
+    /// `[&] [name:] use NAME P [key=value…]`: the defined OP at P, these keys replacing
+    /// the defined ones (returns the line to run instead). Anything else runs as is.
+    fn defOrUse(s: *Scene, p: *LineParser, text: []const u8, body: ?[]const u8) LineParser.Error!?[]const u8 {
+        const code = std.mem.trim(u8, text, " \t");
+        var rest = code;
+        var prefix: std.ArrayList(u8) = .empty; // "& name: "
+        if (std.mem.startsWith(u8, rest, "&")) {
+            try prefix.appendSlice(p.arena, "& ");
+            rest = std.mem.trimStart(u8, rest[1..], " \t");
+        }
+        var word_end = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
+        if (std.mem.indexOfScalar(u8, rest[0..word_end], ':')) |c| { // name: op
+            try prefix.appendSlice(p.arena, rest[0 .. c + 1]);
+            try prefix.append(p.arena, ' ');
+            rest = std.mem.trimStart(u8, rest[c + 1 ..], " \t");
+            word_end = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
+        }
+        const word = rest[0..word_end];
+        const args = std.mem.trim(u8, rest[word_end..], " \t");
+        if (std.mem.eql(u8, word, "def")) {
+            if (prefix.items.len > 0) return p.fail("def: give the name after def (def flower sketch …), not before it", .{});
+            const toks = try splitArgs(p.arena, args);
+            if (toks.len < 2) return p.fail("def: def NAME OP [arguments…], then use NAME x,y: e.g. def flower sketch size=3 <<END … END", .{});
+            const name = toks[0];
+            if (!isIdent(name)) return p.fail("def: '{s}' isn't a plain name", .{name});
+            if (findOp(name) != null or std.mem.eql(u8, name, "def") or std.mem.eql(u8, name, "use")) return p.fail("def: '{s}' is an op; pick another name", .{name});
+            const op = findOp(toks[1]) orelse return p.fail("def: unknown op '{s}'", .{toks[1]});
+            if (op.pos.len == 0 or !std.mem.eql(u8, op.pos[0].name, "at") or op.pos[0].ty != .point)
+                return p.fail("def: {s} can't be defined (only ops placed at a point: sketch, svg, text, tex, node, code, table, nn, block, …)", .{op.name});
+            const op_args = std.mem.trim(u8, args[std.mem.indexOf(u8, args, toks[1]).? + toks[1].len ..], " \t");
+            // Try it at 0,0 on a blank scene, so mistakes show on this line.
+            var trial = Scene.init(s.gpa);
+            defer trial.deinit();
+            trial.sample = false;
+            trial.compute = s.compute;
+            var aw: Writer.Allocating = .init(p.arena);
+            const line = try std.fmt.allocPrint(p.arena, "{s} 0,0 {s}", .{ op.name, op_args });
+            try trial.commandBody(line, body, p.line_no, &aw.writer);
+            var it = std.mem.splitScalar(u8, aw.written(), '\n');
+            var bad = false;
+            while (it.next()) |l| if (std.mem.startsWith(u8, l, "{\"op\":\"diag\"")) {
+                if (std.mem.indexOf(u8, l, "\"level\":\"error\"") != null) bad = true;
+                // Placement and overlap advice is about where it is used, not the definition.
+                if (std.mem.indexOf(u8, l, "runs off the") != null or std.mem.indexOf(u8, l, "overlaps") != null) continue;
+                try p.out.writeAll(l);
+                try p.out.writeAll("\n");
+            };
+            if (bad) return null;
+            const gop = try s.defs.getOrPut(s.gpa, name);
+            if (gop.found_existing) gop.value_ptr.free(s.gpa) else gop.key_ptr.* = try s.gpa.dupe(u8, name);
+            gop.value_ptr.* = .{ .op = op.name, .args = try s.gpa.dupe(u8, op_args), .body = if (body) |b| try s.gpa.dupe(u8, b) else null };
+            return null;
+        }
+        if (!std.mem.eql(u8, word, "use")) return text;
+        const toks = try splitArgs(p.arena, args);
+        if (toks.len < 2) return p.fail("use: use NAME x,y [key=value…] (a drawing made with def)", .{});
+        const d = s.defs.get(toks[0]) orelse {
+            if (suggest(toks[0], s.defs.keys())) |sg| return p.fail("use: nothing is defined as '{s}' (did you mean '{s}'?)", .{ toks[0], sg });
+            return p.fail("use: nothing is defined as '{s}'; define it first: def {s} sketch … ", .{ toks[0], toks[0] });
+        };
+        if (body != null and d.body != null) return p.fail("use: '{s}' already has its block; give only key=value changes", .{toks[0]});
+        if (body != null) p.body = body;
+        if (d.body) |b| p.body = b;
+        // The defined arguments, minus keys this line gives again, then this line's.
+        const given = toks[2..];
+        var line: std.ArrayList(u8) = .empty;
+        try line.print(p.arena, "{s}{s} {s}", .{ prefix.items, d.op, toks[1] });
+        const defined = try splitArgs(p.arena, d.args);
+        for (defined) |t| {
+            const eq = std.mem.indexOfScalar(u8, t, '=');
+            const replaced = if (eq) |e| for (given) |g| {
+                if (std.mem.startsWith(u8, g, t[0 .. e + 1])) break true;
+            } else false else false;
+            if (replaced) continue;
+            try line.append(p.arena, ' ');
+            try line.appendSlice(p.arena, t);
+        }
+        for (given) |g| {
+            try line.append(p.arena, ' ');
+            try line.appendSlice(p.arena, g);
+        }
+        return line.items;
     }
 
     /// Emit a `say` (used by mixed mode for prose).
@@ -3193,6 +3302,29 @@ fn looksLikeCommand(t: []const u8) bool {
     return false;
 }
 
+/// Arguments split at spaces outside double quotes ("a b" stays one; \" is a quote).
+fn splitArgs(a: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+        if (i >= text.len) break;
+        const start = i;
+        var quoted = false;
+        while (i < text.len) : (i += 1) {
+            const c = text[i];
+            if (c == '\\' and quoted and i + 1 < text.len) {
+                i += 1;
+                continue;
+            }
+            if (c == '"') quoted = !quoted;
+            if (!quoted and (c == ' ' or c == '\t')) break;
+        }
+        try out.append(a, text[start..i]);
+    }
+    return out.items;
+}
+
 /// `cmd args… <<TAG` (outside any string) opens a block that ends at a line `TAG`.
 pub fn blockStart(text: []const u8) ?struct { head: []const u8, tag: []const u8 } {
     const t = std.mem.trimEnd(u8, text, " \t");
@@ -3695,6 +3827,43 @@ test "sketch: ids become parts, size and pace from the markup" {
     try testing.expect(has(got, "\"line\":8,\"msg\":\"sketch: id \\\"center\\\" clashes with the anchor"));
     // 4 wide, viewBox 2:1 → 2 high: the text lands on it.
     try testing.expect(has(got, "\"line\":11,\"msg\":\"text: [x -0.6..0.6, y 0.1..0.9] overlaps 'f' (sketch) [x -2.0..2.0, y -1.0..1.0]"));
+}
+
+test "def and use: define once, place many times; defs outlive clear" {
+    const got = try runLines(
+        \\def flower sketch size=3 <<END
+        \\<svg viewBox="0 0 100 100"><g id="petals"><circle cx="50" cy="35" r="15"/></g><path id="stem" d="M50 50 L50 100"/></svg>
+        \\END
+        \\def note text "hello" size=0.5 color=yellow
+        \\a: use flower -4,0
+        \\b: use flower 4,0 size=2
+        \\hl a.petals b.stem
+        \\n: use note 0,3 color=red
+        \\clear
+        \\& c: use flower 0,0
+        \\use flowr 1,1
+        \\def x hl a
+        \\def text sketch <<END
+        \\<svg viewBox="0 0 1 1"><circle r="1"/></svg>
+        \\END
+    , .vcl);
+    defer testing.allocator.free(got);
+    const has = struct {
+        fn in(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.in;
+    errdefer std.debug.print("{s}", .{got});
+    try testing.expect(!has(got, "\"line\":1,")); // a def draws nothing
+    try testing.expect(has(got, "{\"op\":\"sketch\",\"id\":\"a\",\"line\":5,\"par\":false,\"dur\":1.5,\"at\":[-4,0,0],\"src\":\"<svg"));
+    try testing.expect(has(got, "\"id\":\"b\",\"line\":6,\"par\":false,\"dur\":1.5,\"at\":[4,0,0],"));
+    try testing.expect(has(got, "</svg>\",\"size\":2}"));
+    try testing.expect(has(got, "{\"op\":\"hl\",\"line\":7,\"par\":false,\"dur\":0.8,\"ids\":[\"a.petals\",\"b.stem\"]}"));
+    try testing.expect(has(got, "{\"op\":\"text\",\"id\":\"n\",\"line\":8,\"par\":false,\"dur\":0.5,\"at\":[0,3,0],\"text\":\"hello\",\"size\":0.5,\"color\":\"#ef5350\"}"));
+    try testing.expect(has(got, "{\"op\":\"sketch\",\"id\":\"c\",\"line\":10,\"par\":true,"));
+    try testing.expect(has(got, "\"line\":11,\"msg\":\"use: nothing is defined as 'flowr' (did you mean 'flower'?)\""));
+    try testing.expect(has(got, "\"line\":12,\"msg\":\"def: hl can't be defined"));
+    try testing.expect(has(got, "\"line\":13,\"msg\":\"def: 'text' is an op; pick another name\""));
 }
 
 test "texExtent: fractions stack, matrices grow" {

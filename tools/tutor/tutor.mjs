@@ -23,7 +23,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -57,6 +57,8 @@ How to teach here:
 Keeping the learner's study notes:
 - When you notice something worth coming back to, add a \`\`\`notes fence (anywhere in a reply, usually at the end) with one short line per item, each starting with a tag: \`revisit:\` (shaky or half-understood; say what to practise), \`misconception:\` (what they believed and what is true), \`next:\` (a topic they want or should meet next), \`solid:\` (clearly mastered). A notes fence is neither spoken nor drawn; it is saved to their notes for later review.
 - Note what the learner's questions and answers reveal, not what you taught. Most replies need no note; a wrong or unsure answer usually does.
+- A [library] line lists drawings kept from earlier sessions: they are already defined, so place one with \`use NAME x,y\` (size= and color= to adjust) instead of drawing it again.
+- When you have drawn something worth reusing in later lessons (a sketch, a diagram), keep it: a \`\`\`keep fence with one line per drawing, \`NAME ID what it shows\` (NAME: a new plain name for the library; ID: its name on the board), e.g. \`flower f a five-petal flower with stem and leaf\`. Neither spoken nor drawn. Keep only what you would want again, not every drawing.
 - A [study notes] message asks for the full write-up of the session so far. Reply with Markdown only (headings, lists, $…$ maths are fine there): it is saved to a file, not spoken or drawn.`;
 
 const PRIMER = readFileSync(path.join(here, '../../docs/PRIMER.md'), 'utf8');
@@ -93,6 +95,7 @@ function newSession() {
     dir: path.join(SESSIONS, `${stamp}-${id.slice(0, 8)}`),
     started_claude: false, // a claude session with this id exists (to --resume, not --session-id)
     notes: [], messages: [], // messages: the API conversation (api only)
+    board: [], // the board's commands since its last clear (board.vcl), to rebuild it on resume
   };
   return session;
 }
@@ -109,7 +112,9 @@ function loadSession(ref) {
   const dir = path.join(SESSIONS, d);
   const meta = JSON.parse(readFileSync(path.join(dir, 'session.json'), 'utf8'));
   const read = (f, def) => { try { return JSON.parse(readFileSync(path.join(dir, f), 'utf8')); } catch { return def; } };
-  return { ...meta, dir, notes: read('notes.json', []), messages: read('messages.json', []) };
+  let board = [];
+  try { board = splitCommands(readFileSync(path.join(dir, 'board.vcl'), 'utf8')); } catch { /* none saved */ }
+  return { ...meta, dir, notes: read('notes.json', []), messages: read('messages.json', []), board };
 }
 
 function listSessions() {
@@ -127,7 +132,8 @@ function saveSession() {
   if (!session.title) return; // nothing asked yet
   mkdirSync(session.dir, { recursive: true });
   session.updated = new Date().toISOString();
-  const { dir, notes, messages, ...meta } = session;
+  const { dir, notes, messages, board, ...meta } = session;
+  writeFileSync(file('board.vcl'), board.length ? `# The board as it stood (rebuilt on resume)\n${board.join('\n')}\n` : '');
   writeFileSync(file('session.json'), JSON.stringify({ ...meta, note_count: notes.length, model: settings.model, effort: settings.effort, origin: { host: ORIGIN.host, user: ORIGIN.user, cwd: ORIGIN.cwd, server: ORIGIN.server } }, null, 2));
   writeFileSync(file('notes.json'), JSON.stringify(notes));
   if (VIA === 'api' || messages.length) writeFileSync(file('messages.json'), JSON.stringify(messages));
@@ -159,6 +165,127 @@ function addNote(line, about) {
   log(`note (${tag}): ${text}`);
 }
 
+// ───────────── the board, per session ─────────────
+// What Claude drew (its ```vcl fences), minus speech, pointing and questions, from
+// the last `clear` on (`board` and `def` lines always kept): replayed at once on resume.
+
+/** VCL text → commands, each a line or a line with its <<TAG block. */
+function splitCommands(text) {
+  const out = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const open = /\s<<([A-Za-z_]\w*)\s*$/.exec(line);
+    if (!open) { out.push(line); continue; }
+    const block = [line];
+    while (++i < lines.length) { block.push(lines[i]); if (lines[i].trim() === open[1]) break; }
+    out.push(block.join('\n'));
+  }
+  return out;
+}
+
+/** A command's parts: name, op, position, the arguments after it, and its block. */
+function parseCommand(cmd) {
+  const [head, ...body] = cmd.split('\n');
+  let t = head.trim().replace(/^&\s*/, '');
+  let name = null;
+  const m = /^([A-Za-z_]\w*)\s*:\s*/.exec(t);
+  if (m && !/^\w+\s*:\s*$/.test(t)) { name = m[1]; t = t.slice(m[0].length); }
+  const op = t.split(/\s/, 1)[0];
+  const rest = t.slice(op.length).trim();
+  const pos = rest.split(/\s/, 1)[0] ?? '';
+  return { name, op, pos, after: rest.slice(pos.length).trim(), body: body.length ? body : null, head };
+}
+
+const NOT_KEPT = new Set(['say', 'point', 'wait', 'hl', 'par', 'end', 'quiz', 'pick', 'estimate', 'recall', 'match', 'order', 'fill']);
+
+/** Add the drawing commands of a reply's ```vcl fences to the session's board. */
+function recordBoard(text) {
+  const fences = [];
+  let inside = false;
+  for (const line of text.split('\n')) {
+    if (line.trim().startsWith('```')) { inside = !inside && line.trim() === '```vcl'; continue; }
+    if (inside) fences.push(line);
+  }
+  for (const cmd of splitCommands(fences.join('\n'))) {
+    const c = parseCommand(cmd);
+    if (NOT_KEPT.has(c.op)) continue;
+    if (c.op === 'clear') { session.board = session.board.filter((x) => ['board', 'def'].includes(parseCommand(x).op)); continue; }
+    session.board.push(cmd);
+  }
+}
+
+/** Put a session's board back, at once. */
+async function restoreBoard() {
+  const text = `clear\nboard\n${session.board.join('\n')}\n`;
+  try { await fetch(`${SERVER}/vcl?instant=1`, { method: 'POST', body: text }); } catch (e) { log(`couldn't restore the board: ${e.message}`); }
+}
+
+// ───────────── the library: drawings kept for later sessions ─────────────
+// DATA/library/NAME.vcl, each a `def`: loaded into the server (definitions outlive
+// `clear`), listed to Claude as [library], placed with `use NAME x,y`.
+
+const LIBRARY = path.join(DATA, 'library');
+const KEEPABLE = new Set(['sketch', 'svg', 'text', 'tex', 'node', 'code', 'table', 'nn', 'grid', 'bits', 'block', 'img', 'model', 'wave', 'part']);
+
+function libraryItems() {
+  if (!existsSync(LIBRARY)) return [];
+  return readdirSync(LIBRARY).filter((f) => f.endsWith('.vcl')).sort().map((f) => {
+    const text = readFileSync(path.join(LIBRARY, f), 'utf8');
+    const def = splitCommands(text).map(parseCommand).find((c) => c.op === 'def');
+    if (!def) return null;
+    const name = def.pos, op = def.after.split(/\s/, 1)[0];
+    const about = /^#\s*(.*)$/m.exec(text)?.[1] ?? '';
+    const src = def.body ? def.body.slice(0, -1).join('\n') : null;
+    return { name, op, about, file: path.join(LIBRARY, f), text, src: op === 'sketch' || op === 'svg' ? src : null };
+  }).filter(Boolean);
+}
+
+/** Load every kept drawing into the server, so `use NAME` works. */
+async function loadLibrary() {
+  const items = libraryItems();
+  if (!items.length) return;
+  try {
+    const res = await fetch(`${SERVER}/vcl`, { method: 'POST', body: items.map((i) => i.text).join('\n') + '\n' });
+    const report = await res.text();
+    if (!/ 0 errors/.test(report)) log(`library: ${report.trim()}`);
+  } catch (e) { log(`couldn't load the library: ${e.message}`); }
+}
+
+/** The drawings on the board that can be kept: named, of a kind that can be defined. */
+function keepables() {
+  const seen = new Map();
+  for (const cmd of session.board) {
+    const c = parseCommand(cmd);
+    if (c.name && (KEEPABLE.has(c.op) || c.op === 'use')) seen.set(c.name, { id: c.name, op: c.op === 'use' ? `use ${c.pos}` : c.op });
+  }
+  return [...seen.values()];
+}
+
+/** Keep the board's drawing `id` as library drawing `name` (a def). */
+function keep(id, name, about = '') {
+  if (!/^[A-Za-z_]\w*$/.test(name ?? '')) return `"${name}" isn't a plain name (letters, digits, _)`;
+  const cmd = [...session.board].reverse().find((x) => parseCommand(x).name === id);
+  if (!cmd) return `nothing called ${id} is on the board`;
+  let c = parseCommand(cmd);
+  if (c.op === 'use') { // a copy of a definition: keep that definition, with this copy's changes
+    const base = [...session.board, ...libraryItems().map((i) => i.text)].flatMap(splitCommands).map(parseCommand)
+      .reverse().find((d) => d.op === 'def' && d.pos === c.pos);
+    if (!base) return `${id} is a copy of ${c.pos}, whose definition I can't find`;
+    const op = base.after.split(/\s/, 1)[0];
+    c = { ...c, op, after: `${base.after.slice(op.length).trim()} ${c.after}`.trim(), body: base.body };
+  }
+  if (!KEEPABLE.has(c.op)) return `${id} is a ${c.op}, which can't be kept`;
+  const after = c.after.replace(/\s*<<[A-Za-z_]\w*/, '').replace(/\s*label="[^"]*"/, '').trim();
+  const text = `# ${about || `${c.op} kept from "${session.title}"`}\ndef ${name} ${c.op} ${after}${c.body ? ` <<END\n${c.body.slice(0, -1).join('\n')}\nEND` : ''}\n`;
+  mkdirSync(LIBRARY, { recursive: true });
+  writeFileSync(path.join(LIBRARY, `${name}.vcl`), text);
+  log(`kept ${id} as ${name} (${path.join(LIBRARY, `${name}.vcl`)})`);
+  loadLibrary();
+  return null;
+}
+
 // ───────────── server links ─────────────
 
 /** A WebSocket that reconnects forever and queues sends while down. */
@@ -183,8 +310,12 @@ async function post(route, body) {
   try { await fetch(SERVER + route, { method: 'POST', body }); } catch (e) { log(`POST ${route} failed: ${e.message}`); }
 }
 
-/** A message to the viewers' Tutor panels. */
-function tell(msg) { post('/tutor', JSON.stringify({ from: 'tutor', ...msg })); }
+/** A message to the viewers' Tutor panels, in order (a later state must not overtake an earlier one). */
+let telling = Promise.resolve();
+function tell(msg) {
+  const body = JSON.stringify({ from: 'tutor', ...msg });
+  telling = telling.then(() => post('/tutor', body));
+}
 
 function state() {
   return {
@@ -222,7 +353,8 @@ let lineNo = 0, partial = '', inFence = false, blockTag = null;
 const sentLines = new Map();
 let turnErrors = [];
 const producer = link(`${WS}?listen=0&mode=mixed`, {
-  onOpen: () => { lineNo = 0; partial = ''; inFence = false; blockTag = null; sentLines.clear(); },
+  // (Re)connected: the server may be new, so give it the library's definitions again.
+  onOpen: () => { lineNo = 0; partial = ''; inFence = false; blockTag = null; sentLines.clear(); loadLibrary(); },
   onMessage: (m) => {
     if (m.op !== 'diag') return;
     const text = sentLines.get(m.line) ?? '';
@@ -258,25 +390,31 @@ function endText() {
   if (inFence) emit('```\n');
 }
 
-/** Splits a streamed reply: ```notes fences go to the notes, everything else to `out`.
- *  A line that might open a notes fence is held back until it is known not to. */
-function replyFilter(out, onNote) {
-  const OPEN = '```notes';
-  let held = '', holding = false, inNotes = false, lineStart = true;
-  const couldOpen = (s) => { const t = s.trimStart(); return OPEN.startsWith(t) || /^```notes[ \t\r]*$/.test(t); };
+/** Splits a streamed reply: ```notes and ```keep fences go to `onFence(kind, line)`
+ *  (neither spoken nor drawn), everything else to `out`. A line that might open one
+ *  is held back until it is known not to. */
+function replyFilter(out, onFence) {
+  const KINDS = ['notes', 'keep'];
+  let held = '', holding = false, inside = null, lineStart = true;
+  const couldOpen = (str) => {
+    const t = str.trimStart();
+    return KINDS.some((k) => `\`\`\`${k}`.startsWith(t) || new RegExp(`^\`\`\`${k}[ \t\r]*$`).test(t));
+  };
+  const opens = (line) => KINDS.find((k) => line.trim() === `\`\`\`${k}`) ?? null;
   return {
     push(text) {
       for (const c of text) {
-        if (inNotes) {
+        if (inside) {
           if (c !== '\n') { held += c; continue; }
           const line = held.trim(); held = '';
-          if (line.startsWith('```')) { inNotes = false; lineStart = true; } else if (line) onNote(line);
+          if (line.startsWith('```')) { inside = null; lineStart = true; } else if (line) onFence(inside, line);
           continue;
         }
         if (holding) {
           held += c;
           if (c === '\n') {
-            if (held.trim() === OPEN) inNotes = true; else out(held);
+            const k = opens(held);
+            if (k) inside = k; else out(held);
             held = ''; holding = false; lineStart = true;
           } else if (!couldOpen(held)) { out(held); held = ''; holding = false; lineStart = false; }
           continue;
@@ -287,9 +425,9 @@ function replyFilter(out, onNote) {
       }
     },
     end() {
-      if (inNotes && held.trim() && !held.trim().startsWith('```')) onNote(held.trim());
+      if (inside && held.trim() && !held.trim().startsWith('```')) onFence(inside, held.trim());
       else if (holding) out(held);
-      held = ''; holding = inNotes = false; lineStart = true;
+      held = ''; holding = false; inside = null; lineStart = true;
     },
   };
 }
@@ -344,6 +482,19 @@ function panel(m) {
     case 'sessions': tell({ kind: 'sessions', list: listSessions(), current: session.id }); break;
     case 'get': sendDoc(m.what, m.id); break;
     case 'review': tell({ kind: 'review', notes: reviewNotes() }); break;
+    case 'library': tell({ kind: 'library', items: libraryItems().map(({ text, ...i }) => i), keepable: keepables() }); break;
+    case 'keep': {
+      const err = keep(m.id, m.name, m.about ?? '');
+      tell(err ? { kind: 'error', text: `Couldn't keep it: ${err}.` } : { kind: 'kept', name: m.name, id: m.id });
+      tell({ kind: 'library', items: libraryItems().map(({ text, ...i }) => i), keepable: keepables() });
+      break;
+    }
+    case 'unkeep': {
+      const item = libraryItems().find((i) => i.name === m.name);
+      if (item) { rmSync(item.file); log(`removed ${m.name} from the library`); }
+      tell({ kind: 'library', items: libraryItems().map(({ text, ...i }) => i), keepable: keepables() });
+      break;
+    }
     case 'new': enqueue({ kind: 'control', run: () => startNew() }); break;
     case 'resume': enqueue({ kind: 'control', run: () => resume(m.id) }); break;
     case 'summary': enqueue({ kind: 'summary' }); break;
@@ -382,6 +533,7 @@ function startNew() {
   stopClaude();
   newSession();
   log('new session');
+  post('/vcl', 'clear\nboard\n'); // a fresh board for a fresh conversation
   tell(state());
 }
 
@@ -392,7 +544,8 @@ function resume(ref) {
   if (s.via !== VIA) log(`note: session ${s.id.slice(0, 8)} was held ${s.via === 'api' ? 'through the API' : 'in Claude Code'}; resuming it ${VIA === 'api' ? 'through the API' : 'in Claude Code'} starts its memory afresh (its files continue)`);
   if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; }
   session = s;
-  log(`resumed "${s.title}" (${s.turns} turns, ${s.notes.length} notes)`);
+  log(`resumed "${s.title}" (${s.turns} turns, ${s.notes.length} notes, ${s.board.length} board commands)`);
+  restoreBoard();
   tell(state());
 }
 
@@ -433,6 +586,8 @@ async function pump() {
       if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
       const files = await assetFiles();
       if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
+      const lib = libraryItems();
+      if (lib.length) content.push({ type: 'text', text: `[library] ${lib.map((i) => `${i.name} (${i.op}${i.about ? `: ${i.about}` : ''})`).join(', ')}` });
       content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.${/Their reasoning/.test(q) ? ' Respond to their reasoning itself: say what in it is sound, and name the step where it goes wrong, if it does.' : ''}` });
       const about = item.kind === 'ask' ? q : session.title;
       const { text, errors } = await turn(content, { about });
@@ -477,10 +632,18 @@ async function turn(userContent, { silent = false, about = '' } = {}) {
   turnErrors = [];
   await post('/status', 'thinking');
   let text = '';
-  const filter = replyFilter((s) => { text += s; emit(s); if (INTERACTIVE) process.stdout.write(s); }, (n) => addNote(n, about));
+  const keeps = []; // ```keep lines: "NAME ID [what it is]"
+  const filter = replyFilter((s) => { text += s; emit(s); if (INTERACTIVE) process.stdout.write(s); },
+    (kind, line) => (kind === 'notes' ? addNote(line, about) : keeps.push(line)));
   const onText = silent ? (s) => { text += s; } : (s) => filter.push(s);
   const ok = await (VIA === 'api' ? apiTurn : claudeTurn)(userContent, onText);
   if (!silent) { filter.end(); endText(); }
+  if (!silent && ok) recordBoard(text);
+  for (const k of keeps) {
+    const [name, id, ...about] = k.replace(/^[-*]\s*/, '').split(/\s+/);
+    const err = keep(id, name, about.join(' '));
+    if (err) log(`keep ${k}: ${err}`); else tell({ kind: 'kept', name, id });
+  }
   if (!ok && !silent) emit("Sorry, I lost my train of thought. Could you ask that again?\n");
   await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
   await post('/status', 'idle');
@@ -630,7 +793,7 @@ const ref = opt('--resume', null);
 newSession();
 if (ref) {
   const s = loadSession(ref);
-  if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; } log(`resumed "${s.title}"`); }
+  if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; } log(`resumed "${s.title}"`); setTimeout(restoreBoard, 500); }
   else log(`no session ${ref}; starting a new one`);
 }
 log(`${settings.model} (effort ${settings.effort}) via ${VIA === 'api' ? 'the API' : 'Claude Code'}, server ${SERVER}; sessions in ${SESSIONS}`);
