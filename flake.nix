@@ -40,9 +40,12 @@
       # Figures from code (`fig python|octave`), rendered by `vcl serve` and
       # `vcl figs` in a bubblewrap sandbox (core/src/fig.zig).
       figPython = pkgs: pkgs.python3.withPackages (p: [ p.numpy p.scipy p.matplotlib p.sympy p.networkx ]);
-    in {
-      devShells = forAll (system: pkgs: {
-        default = pkgs.mkShell ({
+
+      # The desktop app (tools/desktop/vcl_desktop.py): Qt for Python, with WebEngine for the board.
+      desktopPython = pkgs: pkgs.python3.withPackages (p: [ p.pyside6 ]);
+
+      # Everything `vcl serve` and the tutor need (the default shell; `desktop` adds the app).
+      devShell = pkgs: pkgs.mkShell ({
           packages = [
             pkgs.zig_0_16   # parser, CLI, stream server, wasm build
             pkgs.nodejs     # viewer unit tests (node --test)
@@ -57,6 +60,13 @@
           VCL_GNUPLOT = "${pkgs.gnuplot}/bin";
           VCL_RSVG = "${pkgs.librsvg}/bin";
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { VCL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap"; });
+    in {
+      devShells = forAll (system: pkgs: {
+        default = devShell pkgs;
+        # tools/vcl-desktop runs the app in this shell.
+        desktop = (devShell pkgs).overrideAttrs (old: {
+          VCL_DESKTOP_PYTHON = "${desktopPython pkgs}/bin/python3";
+        });
       } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
         unity = unityShell system;
       });

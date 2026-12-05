@@ -129,6 +129,20 @@ tools/live.sh                          # server + tutor together; Ctrl-C stops b
 tools/live.sh --effort low --resume last --host 0.0.0.0   # options pass through to the tutor
 ```
 
+or the desktop app, one window for all of it:
+
+```sh
+tools/vcl-desktop                      # Qt app (runs in the flake's `desktop` shell)
+```
+
+It starts and stops the server and the tutor (port, reach from the headset, a
+lesson library; Claude Code or the API, model, effort), picks the session (new,
+an earlier one, or a copy of a Claude Code session), shows the tutor's state
+live, has the board and the Home page in tabs, the lessons with a design check,
+the headset (adb status, Wi-Fi link, install the app), study notes and
+transcripts, and both programs' logs. If the board tab stays blank (no WebGL
+there), **Open in browser**.
+
 or by hand:
 
 ```sh
@@ -172,7 +186,11 @@ node tools/tutor/tutor.mjs             # --effort low for snappier replies; --mo
     last `clear`); resuming the session redraws it at once.
   * `session.json`, and `messages.json` for API sessions.
 
-  Resume with the panel, `/resume`, or `--resume ID|last`. Through Claude Code
+  Resume with the panel, `/resume`, or `--resume ID|last`.
+* **From a Claude Code session:** `--from-session ID` (or the first characters
+  of its ID; the desktop app lists them) starts the tutor on a copy of that
+  conversation, so the teacher knows what it knew; the original is untouched.
+  The copy runs with the teaching prompt and no tools. Claude Code only. Through Claude Code
   a session is also a Claude Code session with the same id:
   `cd ~/.local/share/vcl/tutor/work && claude --resume ID` opens it there.
 

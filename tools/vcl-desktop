@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# VCL Desktop: one window to run a live lesson (the server, the tutor, sessions,
+# the board, the headset). Runs itself in the flake's `desktop` dev shell.
+#   tools/vcl-desktop
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [[ -z "${VCL_DESKTOP_PYTHON:-}" ]]; then
+  exec nix develop "$root#desktop" -c "$0" "$@"
+fi
+exec "$VCL_DESKTOP_PYTHON" "$root/tools/desktop/vcl_desktop.py" "$@"

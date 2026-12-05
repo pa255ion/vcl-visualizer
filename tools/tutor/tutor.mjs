@@ -8,7 +8,11 @@
 //
 //   node tools/tutor/tutor.mjs [--server http://127.0.0.1:8080] [--model claude-opus-5-5]
 //                              [--effort low|medium|high|xhigh|max] [--via api|claude]
-//                              [--data DIR] [--resume ID|last]
+//                              [--data DIR] [--resume ID|last] [--from-session CLAUDE_ID]
+//
+// --from-session: start from an existing Claude Code session (an ID, or its first
+// characters): the tutor works on a copy of it (the original is untouched), so the
+// teacher knows what that conversation knew. Claude Code only.
 //
 // Two ways to reach Claude:
 //   --via api     the Messages API; credentials from ANTHROPIC_API_KEY or an `ant auth login` profile
@@ -58,7 +62,7 @@ Keeping the learner's study notes:
 - When you notice something worth coming back to, add a \`\`\`notes fence (anywhere in a reply, usually at the end) with one short line per item, each starting with a tag: \`revisit:\` (shaky or half-understood; say what to practise), \`misconception:\` (what they believed and what is true), \`next:\` (a topic they want or should meet next), \`solid:\` (clearly mastered). A notes fence is neither spoken nor drawn; it is saved to their notes for later review.
 - Note what the learner's questions and answers reveal, not what you taught. Most replies need no note; a wrong or unsure answer usually does.
 - A [library] line lists drawings kept from earlier sessions: they are already defined, so place one with \`use NAME x,y\` (size= and color= to adjust) instead of drawing it again.
-- When you have drawn something worth reusing in later lessons (a sketch, a diagram), keep it: a \`\`\`keep fence with one line per drawing, \`NAME ID what it shows\` (NAME: a new plain name for the library; ID: its name on the board), e.g. \`flower f a five-petal flower with stem and leaf\`. Neither spoken nor drawn. Keep only what you would want again, not every drawing.
+- When you have drawn something worth reusing in later lessons (a sketch, a diagram), keep it: a \`\`\`keep fence with one line per drawing, \`NAME ID what it shows\` (NAME: a new plain name for the library; ID: its name on the board), e.g. \`flower f a five-petal flower with stem and leaf\`. Neither spoken nor drawn. Keep only what you would want again, not every drawing. Only drawings placed at one point can be kept (a sketch, svg, text, tex, node, code, table, nn, grid, block…); to keep loose shapes, draw them as one sketch.
 - A [study notes] message asks for the full write-up of the session so far. Reply with Markdown only (headings, lists, $…$ maths are fine there): it is saved to a file, not spoken or drawn.`;
 
 const PRIMER = readFileSync(path.join(here, '../../docs/PRIMER.md'), 'utf8');
@@ -82,10 +86,23 @@ const log = (...a) => console.error('[tutor]', ...a);
 
 const SESSIONS = path.join(DATA, 'sessions');
 /** Where this tutor runs, so a session can be found again later. */
+/** A Claude Code session's transcript, by ID or ID prefix, in any project. */
+function findClaudeSession(ref) {
+  const root = path.join(os.homedir(), '.claude', 'projects');
+  if (!ref || !existsSync(root)) return null;
+  const hits = [];
+  for (const proj of readdirSync(root)) {
+    let files = [];
+    try { files = readdirSync(path.join(root, proj)); } catch { continue; }
+    for (const f of files) if (f.endsWith('.jsonl') && f.startsWith(ref)) hits.push({ id: f.slice(0, -6), file: path.join(root, proj, f), project: proj });
+  }
+  return hits.length === 1 ? hits[0] : hits.length > 1 ? { ambiguous: hits.length } : null;
+}
+const FROM = opt('--from-session', null);
 const ORIGIN = { host: os.hostname(), user: os.userInfo().username, pid: process.pid, cwd: process.cwd(), server: SERVER, since: new Date().toISOString() };
 let session = null;
 
-function newSession() {
+function newSession(from = null) {
   const id = randomUUID();
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -94,6 +111,7 @@ function newSession() {
     id, title: '', started: now.toISOString(), updated: now.toISOString(), turns: 0, via: VIA,
     dir: path.join(SESSIONS, `${stamp}-${id.slice(0, 8)}`),
     started_claude: false, // a claude session with this id exists (to --resume, not --session-id)
+    from, // a Claude Code session this one copies (its history), or null
     notes: [], messages: [], // messages: the API conversation (api only)
     board: [], // the board's commands since its last clear (board.vcl), to rebuild it on resume
   };
@@ -323,7 +341,7 @@ function state() {
     busy, data: DATA, origin: ORIGIN,
     // Claude Code: is the `claude` process for this session up (it starts on the first question)?
     claude: VIA === 'claude' ? { running: !!cc, pid: cc?.proc.pid ?? null, work: WORK, resume: session.started_claude ? `cd ${shq(WORK)} && claude --resume ${session.id}` : null } : null,
-    session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null },
+    session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null, from: session.from ?? null },
     notes: session.notes,
   };
 }
@@ -496,6 +514,12 @@ function panel(m) {
       break;
     }
     case 'new': enqueue({ kind: 'control', run: () => startNew() }); break;
+    case 'fork': { // a new session copying a Claude Code session
+      const found = VIA === 'claude' ? findClaudeSession(m.from) : null;
+      if (!found?.id) { tell({ kind: 'error', text: VIA !== 'claude' ? 'Starting from a Claude Code session needs --via claude.' : found?.ambiguous ? `${m.from} matches ${found.ambiguous} sessions; give more of its ID.` : `No Claude Code session ${m.from}.` }); break; }
+      enqueue({ kind: 'control', run: () => startNew(found.id) });
+      break;
+    }
     case 'resume': enqueue({ kind: 'control', run: () => resume(m.id) }); break;
     case 'summary': enqueue({ kind: 'summary' }); break;
     case 'set': enqueue({ kind: 'control', run: () => applySettings(m) }); break;
@@ -529,10 +553,10 @@ function reviewNotes() {
   return out.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
-function startNew() {
+function startNew(from = null) {
   stopClaude();
-  newSession();
-  log('new session');
+  newSession(from);
+  log(from ? `new session, from Claude Code session ${from}` : 'new session');
   post('/vcl', 'clear\nboard\n'); // a fresh board for a fresh conversation
   tell(state());
 }
@@ -588,6 +612,8 @@ async function pump() {
       if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
       const lib = libraryItems();
       if (lib.length) content.push({ type: 'text', text: `[library] ${lib.map((i) => `${i.name} (${i.op}${i.about ? `: ${i.about}` : ''})`).join(', ')}` });
+      if (session.from && session.turns === 0 && item.kind === 'ask')
+        content.push({ type: 'text', text: '[tutor] This conversation continues an earlier Claude Code session. From here on you are the teacher at the board, as your instructions describe: no tools, speech and ```vcl fences. Draw on what we discussed before when it helps.' });
       content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.${/Their reasoning/.test(q) ? ' Respond to their reasoning itself: say what in it is sound, and name the step where it goes wrong, if it does.' : ''}` });
       const about = item.kind === 'ask' ? q : session.title;
       const { text, errors } = await turn(content, { about });
@@ -732,7 +758,11 @@ function claudeProcess() {
     '--include-partial-messages', '--verbose', '--tools', '', '--setting-sources', '',
     '--strict-mcp-config', '--disable-slash-commands',
     '--model', settings.model, '--effort', settings.effort, '--system-prompt-file', path.join(WORK, 'system.md'),
-    ...(session.started_claude ? ['--resume', session.id] : ['--session-id', session.id])];
+    ...(session.started_claude ? ['--resume', session.id]
+      : session.from ? ['--resume', session.from, '--fork-session', '--session-id', session.id] // a copy: the original is untouched
+        : ['--session-id', session.id]),
+    // A copied session would keep its own recorded system prompt; this one teaches.
+    ...(session.from ? ['--system-prompt-snapshot', 'off'] : [])];
   const proc = spawn(CLAUDE_BIN, args, { cwd: WORK, stdio: ['pipe', 'pipe', 'pipe'] });
   const me = { proc, onEvent: () => {}, stderr: '' };
   let buf = '';
@@ -756,7 +786,7 @@ function claudeProcess() {
     log(`claude exited (${code})${me.stderr.trim() ? `: ${me.stderr.trim()}` : ''}`);
     me.onEvent({ type: 'closed' });
   });
-  log(`Claude Code: ${session.started_claude ? 'resuming' : 'new'} session ${session.id} (${settings.model}, effort ${settings.effort})`);
+  log(`Claude Code: ${session.started_claude ? 'resuming' : session.from ? `copying ${session.from} as` : 'new'} session ${session.id} (${settings.model}, effort ${settings.effort})`);
   cc = me;
   setTimeout(() => tell(state()), 0);
   return me;
@@ -790,8 +820,16 @@ async function claudeTurn(userContent, onText) {
 // ───────────── start ─────────────
 
 const ref = opt('--resume', null);
-newSession();
-if (ref) {
+let fromId = null;
+if (FROM) {
+  if (VIA !== 'claude') { console.error('--from-session needs --via claude (a Claude Code session)'); process.exit(2); }
+  const found = findClaudeSession(FROM);
+  if (!found?.id) { console.error(found?.ambiguous ? `--from-session ${FROM}: matches ${found.ambiguous} sessions; give more of its ID` : `--from-session ${FROM}: no such Claude Code session (in ~/.claude/projects)`); process.exit(2); }
+  fromId = found.id;
+  if (ref) log('--from-session given: starting a new session from it (not resuming)');
+}
+newSession(fromId);
+if (ref && !fromId) {
   const s = loadSession(ref);
   if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; } log(`resumed "${s.title}"`); setTimeout(restoreBoard, 500); }
   else log(`no session ${ref}; starting a new one`);

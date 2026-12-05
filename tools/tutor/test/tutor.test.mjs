@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
@@ -295,4 +295,53 @@ test('board saved per session and restored on resume; drawings kept in the libra
   const msgs = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.message);
   assert.ok(msgs.at(-1).message.message.content.some((b) => /^\[library\] flower \(sketch: a small flower\)/.test(b.text)));
   assert.match(readFileSync(msgs.length ? path.join(data, 'work', 'system.md') : '', 'utf8'), /```keep fence/);
+});
+
+test('--from-session: a copy of a Claude Code session, with the teaching prompt', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+
+  // A fake home with one Claude Code session in some project.
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tutor-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const src = '3f1c2b9a-1111-4222-8333-944455556666';
+  mkdirSync(path.join(home, '.claude', 'projects', '-some-project'), { recursive: true });
+  writeFileSync(path.join(home, '.claude', 'projects', '-some-project', `${src}.jsonl`), '{}\n');
+  const data = path.join(home, 'data');
+  const logFile = path.join(home, 'fake-claude.jsonl');
+  const env = { ...process.env, HOME: home, FAKE_CLAUDE_REPLIES: JSON.stringify(['Hello again.\n']), FAKE_CLAUDE_LOG: logFile };
+  delete env.ANTHROPIC_API_KEY;
+  const run = (from) => spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data,
+    '--claude-bin', path.join(here, 'fake-claude.mjs'), '--from-session', from], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+
+  // Unknown: a clear error, exit 2.
+  const bad = run('deadbeef');
+  let badErr = '';
+  bad.stderr.on('data', (d) => (badErr += d));
+  const code = await new Promise((r) => bad.on('close', r));
+  assert.equal(code, 2);
+  assert.match(badErr, /no such Claude Code session/);
+
+  const tutor = run(src.slice(0, 8)); // a prefix is enough
+  let stderr = '';
+  tutor.stderr.on('data', (d) => (stderr += d));
+  t.after(() => tutor.kill());
+  await sleep(700);
+  await fetch(base + '/ask', { method: 'POST', body: 'Where were we?' });
+  assert.ok(await until(() => existsSync(logFile) && readFileSync(logFile, 'utf8').includes('"message"')), `asked\n${stderr}`);
+  const log = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const argv = log.find((e) => e.argv).argv;
+  const flag = (f) => argv[argv.indexOf(f) + 1];
+  assert.equal(flag('--resume'), src);
+  assert.ok(argv.includes('--fork-session'));
+  assert.match(flag('--session-id'), /^[0-9a-f-]{36}$/);
+  assert.notEqual(flag('--session-id'), src);
+  assert.equal(flag('--system-prompt-snapshot'), 'off');
+  assert.equal(flag('--tools'), '');
+  const first = log.find((e) => e.message).message.message.content.map((b) => b.text);
+  assert.ok(first.some((x) => /^\[tutor\] This conversation continues an earlier Claude Code session/.test(x)));
+  assert.equal(first.at(-1), 'Where were we?');
 });
