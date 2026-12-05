@@ -133,6 +133,7 @@ or the desktop app, one window for all of it:
 
 ```sh
 tools/vcl-desktop                      # Qt app (runs in the flake's `desktop` shell)
+tools/desktop/install-launcher.sh      # add it to the application menu (--remove takes it out)
 ```
 
 It starts and stops the server and the tutor (port, reach from the headset, a

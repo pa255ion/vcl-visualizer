@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QTextCursor
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWebSockets import QWebSocket
 from PySide6.QtWidgets import (
@@ -80,18 +80,6 @@ QTabBar::tab { background: #111823; color: #8796ab; padding: 7px 14px; border-to
 QTabBar::tab:selected { background: #1b2636; color: #e8edf3; }
 QStatusBar { color: #8796ab; }
 """
-
-
-def dot(color: str, size: int = 10) -> QIcon:
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor(color))
-    p.setPen(Qt.NoPen)
-    p.drawEllipse(0, 0, size, size)
-    p.end()
-    return QIcon(pm)
 
 
 def lan_address() -> str:
@@ -796,8 +784,6 @@ class Main(QMainWindow):
         }[tut])
         self.status_server.setText(f"  server: {'live' if srv else 'stopped'}  ")
         self.status_tutor.setText(f"  tutor: {text.lower()}  ")
-        icon = dot(COLORS[ls] if srv else COLORS["off"], 64)
-        self.setWindowIcon(icon)
 
     def save(self):
         st = self.settings
@@ -833,6 +819,8 @@ def main():
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--autoplay-policy=no-user-gesture-required --ignore-gpu-blocklist")
     app = QApplication([sys.argv[0]])
     app.setApplicationName("VCL")
+    app.setDesktopFileName("vcl-desktop")  # the launcher (tools/desktop/install-launcher.sh): its icon in the taskbar
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("vcl.png"))))  # (Qt here has no SVG image plugin)
     app.setStyleSheet(STYLE)
     win = Main(opts)
     win.show()
