@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VCL Home</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b0f16">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <style>
   :root {
     --bg: #0b0f16; --panel: #111823; --panel2: #0e141d; --line: #26324a; --line2: #34445e; --fg: #e8edf3; --muted: #8796ab;
@@ -103,6 +107,14 @@
   .drawing small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .drawing .row { display: flex; gap: 6px; margin-top: auto; }
   code { font: 12px ui-monospace, monospace; background: #0b1018; padding: 1px 5px; border-radius: 4px; }
+  /* Phones: after the rules it adjusts. */
+  @media (max-width: 560px) {
+    main { padding: 12px 10px 40px; }
+    .lessons { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .lesson { padding: 10px; min-height: 0; }
+    #headset { display: none !important; }
+    .card { padding: 13px; }
+  }
 </style>
 </head>
 <body>

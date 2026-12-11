@@ -19,7 +19,8 @@ version=$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- viewer core || e
 dest="$site/$sub"
 rm -rf "$dest"
 mkdir -p "$dest/js" "$dest/lessons" "$dest/licenses" "$dest/assets"
-cp viewer/index.html viewer/home.html viewer/style.css viewer/vcl.wasm viewer/tts.wasm "$dest/"
+cp viewer/index.html viewer/home.html viewer/style.css viewer/vcl.wasm viewer/tts.wasm viewer/manifest.webmanifest viewer/sw.js "$dest/"
+cp -r viewer/icons "$dest/"
 cp viewer/js/*.js "$dest/js/"
 # Only what git tracks: git-ignored avatars (.vrm) and local lessons stay home.
 for d in lessons licenses assets; do

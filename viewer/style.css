@@ -251,3 +251,19 @@ button:disabled { opacity: .5; cursor: default; }
 .t-keep input:focus { outline: none; border-color: var(--accent); }
 .t-keep button { font-size: 12px; padding: 4px 10px; }
 .t-lib { font-size: 12px; margin: 6px 0 0; overflow-wrap: anywhere; }
+
+/* ── phones: the bar wraps (Ask gets its own row), fewer and smaller buttons ── */
+@media (max-width: 720px) {
+  #bar { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  #ask-form { order: 10; flex: 1 1 100%; }
+  #headset, #toggle-editor { display: none !important; }
+  #bar button, #bar a.btn { padding: 5px 9px; font-size: 13px; }
+  #enter-vr, #enter-ar { white-space: nowrap; }
+  .brand { margin-right: 0; }
+  #status { display: inline-block; font-size: 0; padding: 3px 7px; } /* a dot: green when live */
+  #status::before { font-size: 12px; margin: 0; }
+  #dock { bottom: 10px; gap: 4px; padding: 4px 6px 4px 8px; }
+  #dock #progress { width: 64px; }
+  #log { max-width: calc(100vw - 20px); }
+  #reason { bottom: 64px; }
+}

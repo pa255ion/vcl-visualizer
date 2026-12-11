@@ -1105,6 +1105,7 @@ fn mimeType(path: []const u8) []const u8 {
         .{ ".obj", "model/obj" },                      .{ ".mtl", "text/plain; charset=utf-8" },
         .{ ".bin", "application/octet-stream" },       .{ ".webp", "image/webp" },
         .{ ".gif", "image/gif" },                      .{ ".txt", "text/plain; charset=utf-8" },
+        .{ ".webmanifest", "application/manifest+json" },
     };
     for (table) |e| if (std.mem.endsWith(u8, path, e[0])) return e[1];
     return "application/octet-stream";

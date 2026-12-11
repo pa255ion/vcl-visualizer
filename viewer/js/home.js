@@ -2,6 +2,7 @@
 // teacher noted to come back to, across sessions), documents and tools. Talks to the
 // tutor through the server like the board's Tutor panel (POST /tutor; {"op":"tutor"} back).
 import { markdown, typeset } from './markdown.js';
+import { registerApp } from './pwa.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -267,3 +268,4 @@ lessons();
 renderReview();
 renderSessions();
 connect();
+registerApp();

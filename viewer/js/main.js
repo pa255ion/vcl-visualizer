@@ -19,6 +19,7 @@ import { STAGE_SCALE, setLineResolution } from './draw.js';
 import { Board } from './board.js';
 import { Transport } from './transport.js';
 import { TutorPanel } from './tutorpanel.js';
+import { registerApp } from './pwa.js';
 import { Voice } from './voice.js';
 import { loadParser } from './vcl-wasm.js';
 import { Scenery, SCENES } from './scenery.js';
@@ -110,9 +111,12 @@ function fitCamera() {
   const sub = avatar.subRoot.position;
   const pts = [];
   for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) pts.push(new THREE.Vector3(x, y, z));
-  pts.push(new THREE.Vector3(avatar.root.position.x - 0.32, sub.y - 0.12, avatar.root.position.z),
-    new THREE.Vector3(avatar.root.position.x - 0.32, BOARD.y + 0.2, avatar.root.position.z),
-    new THREE.Vector3(sub.x, sub.y - 0.12, sub.z));
+  // On a tall, narrow screen (a phone held upright) the board gets the width; the
+  // teacher, who stands beside it, may be cut off at the edge.
+  const portrait = visW < Hh * 0.9;
+  if (!portrait) pts.push(new THREE.Vector3(avatar.root.position.x - 0.32, sub.y - 0.12, avatar.root.position.z),
+    new THREE.Vector3(avatar.root.position.x - 0.32, BOARD.y + 0.2, avatar.root.position.z));
+  pts.push(new THREE.Vector3(sub.x, sub.y - 0.12, sub.z));
   const lo = new THREE.Vector3().copy(pts[0]), hi = lo.clone();
   for (const v of pts) { lo.min(v); hi.max(v); }
   const center = new THREE.Vector3(stage.position.x, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
@@ -127,7 +131,7 @@ function fitCamera() {
     camera.updateMatrixWorld();
     return pts.every((v) => {
       const p = v.clone().project(camera);
-      return p.z < 1 && p.x > -0.96 && p.x < xMax - 0.04 && Math.abs(p.y) < 0.94;
+      return p.z < 1 && p.x > (portrait ? -0.99 : -0.96) && p.x < xMax - (portrait ? 0.01 : 0.04) && Math.abs(p.y) < 0.94;
     });
   };
   let a = 0.5, b = 30;
@@ -306,7 +310,13 @@ function startListening() {
   r.lang = navigator.language || 'en-US';
   r.interimResults = false;
   r.onresult = (e) => ask(e.results[0][0].transcript);
-  r.onerror = (e) => log('warning', `voice: ${e.error}`);
+  r.onerror = (e) => {
+    // Some browsers (Brave, GrapheneOS's Vanadium) have the API but no recognition service behind it.
+    if (['network', 'service-not-allowed', 'language-not-supported'].includes(e.error)) {
+      $('#mic').hidden = true;
+      log('warning', "voice input isn't available in this browser; type in the Ask box");
+    } else log('warning', `voice: ${e.error}`);
+  };
   r.onend = () => { listening = null; $('#mic').classList.remove('listening'); };
   r.start();
   listening = r;
@@ -818,3 +828,5 @@ renderer.setAnimationLoop(() => {
 
 // Exposed for debugging from the console.
 Object.assign(window, { runtime, run, scene, camera, controls, board, THREE, scenery, ambience });
+
+registerApp(); // installable, and offline for what was already seen
