@@ -19,6 +19,7 @@
 //!                     ?instant=1: no animation, viewers get one replay of the
 //!                     scene); responds with plain-text diagnostics
 //!   GET  /scene       current scene as {"cmds":[...]} (for late joiners/pollers)
+//!   GET  /info        {"version","host","port","lan","tailscale","reachable"}: where phones can reach it
 //!   POST /ask         a learner question → broadcast {"op":"ask","text":…}
 //!   POST /status      tutor state ("thinking"/"idle") → {"op":"status","text":…}
 //!   POST /answer      a learner's answer to a question, a JSON object →
@@ -225,6 +226,8 @@ const Hub = struct {
     board: ?[]u8 = null,
     /// The port we serve on, which adb forwards to the headset.
     port: u16 = 0,
+    /// The address it listens on (127.0.0.1: this machine only; 0.0.0.0: the network too).
+    host: []const u8 = "127.0.0.1",
     /// One adb conversation at a time (the Headset page polls).
     quest_mutex: Io.Mutex = .init,
     /// The headset's last Wi-Fi address, to reconnect without the cable.
@@ -536,7 +539,7 @@ fn serve(io: Io, gpa: Allocator, arena: Allocator, args: []const [:0]const u8, e
         });
         figs = cfg;
     }
-    var hub: Hub = .{ .io = io, .gpa = gpa, .root = root, .assets = assets, .library = library, .scene = vcl.Scene.init(gpa), .port = port, .figs = figs };
+    var hub: Hub = .{ .io = io, .gpa = gpa, .root = root, .assets = assets, .library = library, .scene = vcl.Scene.init(gpa), .port = port, .figs = figs, .host = host };
     defer hub.scene.deinit();
     // `data` commands run while their line is parsed (under the hub's lock: the next lines need them).
     var computer: Computer = undefined;
@@ -569,6 +572,40 @@ fn serve(io: Io, gpa: Allocator, arena: Allocator, args: []const [:0]const u8, e
             stream.close(io);
         };
     }
+}
+
+/// This machine's address on its local network: the source address the kernel
+/// would use towards the internet (a UDP "connect" sends nothing). Linux only.
+fn lanAddress(buf: *[16]u8) ?[]const u8 {
+    return sourceAddress(buf, 0xC0000201); // 192.0.2.1: any address out on the internet
+}
+
+/// Its Tailscale address, if it is on a tailnet: the source towards Tailscale's
+/// own resolver, when that is a 100.64.0.0/10 address.
+fn tailscaleAddress(buf: *[16]u8) ?[]const u8 {
+    const ip = sourceAddress(buf, 0x64646464) orelse return null; // 100.100.100.100
+    var it = std.mem.splitScalar(u8, ip, '.');
+    const a = std.fmt.parseInt(u8, it.next() orelse "", 10) catch return null;
+    const b = std.fmt.parseInt(u8, it.next() orelse "", 10) catch return null;
+    return if (a == 100 and b >= 64 and b < 128) ip else null;
+}
+
+/// The local address the kernel would send from towards `dst` (IPv4, host order).
+fn sourceAddress(buf: *[16]u8, dst_ip: u32) ?[]const u8 {
+    if (builtin.os.tag != .linux) return null;
+    const linux = std.os.linux;
+    const rc = linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var dst: linux.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, 9), .addr = std.mem.nativeToBig(u32, dst_ip) };
+    if (linux.errno(linux.connect(fd, @ptrCast(&dst), @sizeOf(linux.sockaddr.in))) != .SUCCESS) return null;
+    var me: linux.sockaddr.in = undefined;
+    var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    if (linux.errno(linux.getsockname(fd, @ptrCast(&me), &len)) != .SUCCESS) return null;
+    const b: [4]u8 = @bitCast(me.addr); // network order: the bytes as written
+    if (b[0] == 0 or b[0] == 127) return null;
+    return std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] }) catch null;
 }
 
 /// Listen with SO_REUSEADDR but *not* SO_REUSEPORT. Zig's `reuse_address`
@@ -789,6 +826,27 @@ fn route(hub: *Hub, req: *std.http.Server.Request, conn: *Conn, path: []const u8
     }
 
     if (std.mem.startsWith(u8, path, "/figs/")) return figRoute(hub, req, path["/figs/".len..]);
+
+    // Where this server can be reached: for the Home page's and the desktop app's
+    // "open on your phone" (a phone on the same network uses the LAN address).
+    if (std.mem.eql(u8, path, "/info")) {
+        var ip_buf: [16]u8 = undefined;
+        var ts_buf: [16]u8 = undefined;
+        const open = !std.mem.eql(u8, hub.host, "127.0.0.1") and !std.mem.eql(u8, hub.host, "localhost") and !std.mem.eql(u8, hub.host, "::1");
+        const lan = if (open) lanAddress(&ip_buf) else null;
+        const ts = if (open) tailscaleAddress(&ts_buf) else null;
+        var aw: Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try aw.writer.print("{{\"version\":\"{s}\",\"host\":", .{vcl.version});
+        try std.json.Stringify.encodeJsonString(hub.host, .{}, &aw.writer);
+        try aw.writer.print(",\"port\":{d},\"lan\":", .{hub.port});
+        if (lan) |l| try std.json.Stringify.encodeJsonString(l, .{}, &aw.writer) else try aw.writer.writeAll("null");
+        try aw.writer.writeAll(",\"tailscale\":");
+        if (ts) |t| try std.json.Stringify.encodeJsonString(t, .{}, &aw.writer) else try aw.writer.writeAll("null");
+        try aw.writer.print(",\"reachable\":{s}}}", .{if (open) "true" else "false"});
+        try req.respond(aw.written(), .{ .extra_headers = &.{ cors, .{ .name = "content-type", .value = "application/json" }, .{ .name = "cache-control", .value = "no-cache" } } });
+        return true;
+    }
 
     if (std.mem.eql(u8, path, "/assets/index.json")) {
         const listing = try assetIndex(hub);

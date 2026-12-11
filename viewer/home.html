@@ -14,7 +14,7 @@
     --accent: #7fe3ff; --accent2: #b58cff; --ok: #66bb6a; --warn: #ffa726; --err: #ef5350;
     color-scheme: dark;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; } /* .btn, .tool, … set display */
   body { margin: 0; background: radial-gradient(1200px 600px at 70% -10%, #142033 0, var(--bg) 60%) fixed, var(--bg); color: var(--fg);
     font: 14px/1.5 Inter, "Segoe UI", system-ui, sans-serif; }
@@ -107,6 +107,13 @@
   .drawing small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .drawing .row { display: flex; gap: 6px; margin-top: auto; }
   code { font: 12px ui-monospace, monospace; background: #0b1018; padding: 1px 5px; border-radius: 4px; }
+  .phone { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+  .phone .way { display: flex; gap: 12px; align-items: center; flex: 1 1 320px; min-width: 0; }
+  .phone .qr { flex: none; width: 132px; height: 132px; background: #fff; border-radius: 10px; padding: 6px; }
+  .phone .qr svg { width: 100%; height: 100%; display: block; }
+  .phone .way b { display: block; font-size: 14px; }
+  .phone code { overflow-wrap: anywhere; }
+  .phone small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
   /* Phones: after the rules it adjusts. */
   @media (max-width: 560px) {
     main { padding: 12px 10px 40px; }
@@ -133,10 +140,17 @@
     <section class="card span-7" id="now">
       <h2>Tutor</h2>
       <div id="tutor-off">
-        <p style="margin:0 0 4px"><strong style="font-size:17px">No tutor is connected</strong></p>
-        <p class="muted" style="margin:0">Start the server and Claude together on this computer:</p>
-        <pre class="cmd">tools/live.sh --effort low</pre>
+        <p style="margin:0 0 4px"><strong style="font-size:17px" id="off-title">No tutor is connected</strong></p>
+        <div id="off-local">
+          <p class="muted" style="margin:0">Start the server and Claude together on this computer:</p>
+          <pre class="cmd">tools/live.sh --effort low</pre>
+        </div>
         <p class="muted" style="margin:0">Lessons, the editor and practice work without it.</p>
+        <form class="ask connect" id="connect" hidden>
+          <input id="connect-addr" placeholder="your computer: 100.x.y.z:8080 or 192.168.1.5:8080" autocomplete="off" inputmode="url" spellcheck="false">
+          <button class="btn primary">Connect ▸</button>
+        </form>
+        <p class="muted" id="connect-hint" hidden style="margin:8px 0 0;font-size:12.5px">For the live teacher: start the server on your computer so other devices can reach it (VCL Desktop: tick “Reachable from the headset and phone”; or <code>tools/live.sh --host 0.0.0.0</code>), then enter the address it shows, or scan its QR code with the camera.</p>
       </div>
       <div id="tutor-on" hidden>
         <div class="hero">
@@ -173,6 +187,12 @@
         <button class="btn small" data-tag="solid" aria-pressed="false">solid</button>
       </div>
       <ul class="list scroll" id="review"><li class="empty">The teacher's notes from all sessions gather here.</li></ul>
+    </section>
+
+    <!-- Opening this on a phone (shown on the computer running the server) -->
+    <section class="card span-12" id="phone" hidden>
+      <h2>On your phone</h2>
+      <div id="phone-body" class="phone"></div>
     </section>
 
     <!-- Lessons -->

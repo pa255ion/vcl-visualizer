@@ -4,10 +4,10 @@
   --shadow: 0 8px 28px #0008, 0 1px 0 #ffffff0d inset;
   color-scheme: dark;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; } /* no flash over what is tapped (on the board: the whole screen) */
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
   font: 14px/1.4 Inter, "Segoe UI", system-ui, sans-serif; }
-canvas { display: block; }
+canvas { display: block; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
 /* ── top bar: who we are and where things are ── */
 #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 8px;

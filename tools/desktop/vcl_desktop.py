@@ -26,8 +26,13 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QTextCursor
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPixmap, QTextCursor
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+try:
+    import segno  # QR codes for the phone
+except ImportError:
+    segno = None
 from PySide6.QtWebSockets import QWebSocket
 from PySide6.QtWidgets import (
     QApplication, QTabBar, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
@@ -247,6 +252,7 @@ class Main(QMainWindow):
         scroll.setMinimumWidth(380)
         scroll.setMaximumWidth(460)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # its contents fit the width and wrap
 
         self.tabs = QTabWidget()
         self.board_view = self.web_tab("Board", "")
@@ -290,7 +296,7 @@ class Main(QMainWindow):
         box = QGroupBox("SERVER")
         f = QFormLayout(box)
         self.port = QSpinBox(minimum=1024, maximum=65535, value=int(self.settings.value("port", 8080)))
-        self.lan = QCheckBox("Reachable from the headset (LAN)")
+        self.lan = QCheckBox("Reachable from the headset and phone")
         self.lan.setChecked(self.settings.value("lan", "false") == "true")
         self.library = QLineEdit(self.settings.value("library", ""), placeholderText="lesson library folder (optional)")
         pick = QPushButton("…", maximumWidth=34, clicked=lambda: self.pick_dir(self.library))
@@ -298,6 +304,7 @@ class Main(QMainWindow):
         lib.addWidget(self.library)
         lib.addWidget(pick)
         self.server_state = QLabel()
+        self.server_state.setWordWrap(True)
         self.server_btn = QPushButton(clicked=self.toggle_server)
         self.server_btn.setProperty("primary", True)
         self.browser_btn = QPushButton("Open in browser", clicked=lambda: QDesktopServices.openUrl(QUrl(self.base())))
@@ -309,7 +316,73 @@ class Main(QMainWindow):
         f.addRow("Library", lib)
         f.addRow(self.server_state)
         f.addRow(row)
+        # Opening it on a phone: filled from /info once the server is up and reachable.
+        self.phone = QWidget()
+        self.phone_layout = QVBoxLayout(self.phone)
+        self.phone_layout.setContentsMargins(0, 6, 0, 0)
+        self.phone.hide()
+        f.addRow(self.phone)
         return box
+
+    def load_phone(self):
+        if not self.server.running():
+            self.phone.hide()
+            return
+        reply = self.net.get(QNetworkRequest(QUrl(f"{self.base()}/info")))
+        reply.finished.connect(lambda: self.show_phone(reply))
+
+    def show_phone(self, reply):
+        try:
+            info = json.loads(bytes(reply.readAll()).decode()) if reply.error() == QNetworkReply.NoError else None
+        except ValueError:
+            info = None
+        reply.deleteLater()
+        while self.phone_layout.count():
+            w = self.phone_layout.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if not info:
+            self.phone.hide()
+            return
+        title = QLabel("<b>On your phone</b>")
+        self.phone_layout.addWidget(title)
+        if not info.get("reachable"):
+            hint = QLabel("Only this computer can open the board. Tick “Reachable…” above (and restart the server) to open it on your phone.")
+            hint.setWordWrap(True)
+            hint.setProperty("muted", True)
+            self.phone_layout.addWidget(hint)
+            self.phone.show()
+            return
+        ways = []
+        if info.get("tailscale"):
+            ways.append(("Anywhere, with Tailscale", info["tailscale"], "The phone needs the Tailscale app on your tailnet."))
+        if info.get("lan"):
+            ways.append(("Same Wi-Fi", info["lan"], f"Your firewall must let devices in on port {info['port']}."))
+        for name, ip, note in ways:
+            url = f"http://{ip}:{info['port']}/home.html"
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            if segno:
+                import io
+                buf = io.BytesIO()
+                segno.make(url, error="m").save(buf, kind="png", scale=3, border=2)
+                pm = QPixmap()
+                pm.loadFromData(buf.getvalue(), "PNG")
+                qr = QLabel()
+                qr.setPixmap(pm)
+                qr.setToolTip(url)
+                h.addWidget(qr)
+            text = QLabel(f"<b>{name}</b><br><code>{ip}:{info['port']}</code><br><span style='color:#8796ab'>{note}</span>")
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            col = QVBoxLayout()
+            col.addWidget(text)
+            copy = QPushButton("Copy link", clicked=lambda _=False, u=url: QGuiApplication.clipboard().setText(u))
+            col.addWidget(copy)
+            h.addLayout(col, 1)
+            self.phone_layout.addWidget(row)
+        self.phone.show()
 
     def tutor_box(self) -> QGroupBox:
         box = QGroupBox("TUTOR")
@@ -453,12 +526,29 @@ class Main(QMainWindow):
             args += ["--lessons", self.library.text().strip()]
         self.save()
         self.server.start(str(VCL), args)
-        QTimer.singleShot(900, self.on_server_up)
+        self.wait_for_server(40)
+
+    def wait_for_server(self, tries: int):
+        """Load the tabs once the server answers (not before: they would stay empty)."""
+        if not self.server.running() or tries <= 0:
+            return
+        reply = self.net.get(QNetworkRequest(QUrl(f"{self.base()}/scene")))
+
+        def done():
+            ok = reply.error() == QNetworkReply.NoError
+            reply.deleteLater()
+            if ok:
+                self.on_server_up()
+            else:
+                QTimer.singleShot(250, lambda: self.wait_for_server(tries - 1))
+
+        reply.finished.connect(done)
 
     def on_server_up(self):
         if not self.server.running():
             return
         self.connect_ws()
+        self.load_phone()
         for view in (self.board_view, self.home_view):
             if view is not None:
                 view.setUrl(QUrl(f"{self.base()}/{view.property('vclPath')}"))
@@ -734,11 +824,13 @@ class Main(QMainWindow):
         srv = self.server.running()
         self.server_btn.setText("Stop server" if srv else "Start server")
         self.browser_btn.setEnabled(srv)
-        lan = f" · headset: http://{lan_address()}:{self.port.value()}" if srv and self.lan.isChecked() else ""
+        lan = f" · on the network: {lan_address()}:{self.port.value()}" if srv and self.lan.isChecked() else ""
         self.server_state.setText(f"● {'Live at ' + self.base() + lan if srv else 'Stopped'}")
         self.server_state.setStyleSheet(f"color: {COLORS['live' if srv else 'off']}")
         for w in (self.port, self.lan, self.library):
             w.setEnabled(not srv)
+        if not srv:
+            self.phone.hide()
 
         tut = self.tutor.running()
         s = self.state
@@ -815,8 +907,8 @@ def main():
         opts["data"] = args[args.index("--data") + 1]
         DATA = Path(opts["data"])
     shot = args[args.index("--screenshot") + 1] if "--screenshot" in args else None
-    # The board needs WebGL: don't let Chromium's GPU blocklist turn it off.
-    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--autoplay-policy=no-user-gesture-required --ignore-gpu-blocklist")
+    # (Not --ignore-gpu-blocklist: where the GPU path fails, it leaves every tab blank.)
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--autoplay-policy=no-user-gesture-required")
     app = QApplication([sys.argv[0]])
     app.setApplicationName("VCL")
     app.setDesktopFileName("vcl-desktop")  # the launcher (tools/desktop/install-launcher.sh): its icon in the taskbar

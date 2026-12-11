@@ -264,7 +264,64 @@ fetch('assets/index.json').then((r) => (r.ok ? r.json() : null)).then((a) => {
   else $('#tool-assets').hidden = true;
 }).catch(() => { $('#tool-assets').hidden = true; });
 
+// ── phones ──
+const QR_SRC = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+let qrLib = null;
+function loadQr() {
+  qrLib ??= new Promise((ok, fail) => {
+    const s = el('script', { src: QR_SRC, onload: () => ok(window.qrcode), onerror: () => fail(new Error('no QR library')) });
+    document.head.append(s);
+  });
+  return qrLib;
+}
+
+/** On the computer running the server: how a phone opens this, with QR codes to scan. */
+async function phoneCard() {
+  if (isStatic || !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return;
+  let info;
+  try { info = await (await fetch(`${base}/info`)).json(); } catch { return; }
+  $('#phone').hidden = false;
+  const body = $('#phone-body');
+  if (!info.reachable) {
+    body.replaceChildren(el('p', { className: 'muted', style: 'margin:0', innerHTML: 'Only this computer can open the board now. To open it on your phone, let the server be reached from other devices: in VCL Desktop tick <b>Reachable from the headset and phone</b>, or start it with <code>tools/live.sh --host 0.0.0.0</code>.' }));
+    return;
+  }
+  const ways = [];
+  if (info.tailscale) ways.push(['Anywhere, with Tailscale', info.tailscale, 'Your phone needs the Tailscale app on the same tailnet. Works away from home too.']);
+  if (info.lan) ways.push(['On the same Wi-Fi', info.lan, `This computer's firewall must let devices in on port ${info.port}.`]);
+  if (!ways.length) { body.replaceChildren(el('p', { className: 'muted', textContent: "Couldn't find this computer's network address." })); return; }
+  let qrcode = null;
+  try { qrcode = await loadQr(); } catch {}
+  body.replaceChildren(...ways.map(([title, ip, note]) => {
+    const url = `http://${ip}:${info.port}/home.html`;
+    const qr = el('div', { className: 'qr', title: url });
+    if (qrcode) { const q = qrcode(0, 'M'); q.addData(url); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } else qr.hidden = true;
+    return el('div', { className: 'way' }, qr, el('div', {}, el('b', { textContent: title }), el('code', { textContent: url }), el('small', { textContent: `Scan it with the phone's camera, or type the address. ${note}` })));
+  }));
+}
+
+/** In the installed app (the published copy): open the live server on your computer. */
+function connectForm() {
+  if (!isStatic) return;
+  const form = $('#connect'), input = $('#connect-addr');
+  $('#off-title').textContent = 'The live teacher runs on your computer';
+  $('#off-local').hidden = true;
+  form.hidden = false;
+  $('#connect-hint').hidden = false;
+  try { input.value = localStorage.getItem('vcl.computer') ?? ''; } catch {}
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    let a = input.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!a) return;
+    if (!/:\d+$/.test(a)) a += ':8080';
+    try { localStorage.setItem('vcl.computer', a); } catch {}
+    location.href = `http://${a}/home.html`;
+  };
+}
+
 lessons();
+phoneCard();
+connectForm();
 renderReview();
 renderSessions();
 connect();

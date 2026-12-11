@@ -144,6 +144,14 @@ the headset (adb status, Wi-Fi link, install the app), study notes and
 transcripts, and both programs' logs. If the board tab stays blank (no WebGL
 there), **Open in browser**.
 
+**On a phone.** Tick “Reachable from the headset and phone” (or
+`tools/live.sh --host 0.0.0.0`): the app and the Home page then show a QR code
+for each way in. **Tailscale** works anywhere once the phone runs Tailscale on
+the same tailnet; **same Wi-Fi** needs the computer's firewall to let devices in
+on the port. The published copy installs as an app (Brave or Chrome menu →
+Install app); its Home page has a **Connect** box that remembers your
+computer's address and opens the live server.
+
 or by hand:
 
 ```sh

@@ -42,7 +42,7 @@
       figPython = pkgs: pkgs.python3.withPackages (p: [ p.numpy p.scipy p.matplotlib p.sympy p.networkx ]);
 
       # The desktop app (tools/desktop/vcl_desktop.py): Qt for Python, with WebEngine for the board.
-      desktopPython = pkgs: pkgs.python3.withPackages (p: [ p.pyside6 ]);
+      desktopPython = pkgs: pkgs.python3.withPackages (p: [ p.pyside6 p.segno ]);
 
       # Everything `vcl serve` and the tutor need (the default shell; `desktop` adds the app).
       devShell = pkgs: pkgs.mkShell ({
