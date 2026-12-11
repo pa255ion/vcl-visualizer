@@ -203,10 +203,19 @@ fn compile(io: Io, gpa: Allocator, arena: Allocator, env: *const std.process.Env
 
 // ───────────────────────────── server ─────────────────────────────
 
+/// A viewer (or producer) on the WebSocket. Everything sent to it goes through
+/// its own queue and writer task, never straight from the hub's locked section:
+/// a viewer that stops reading (a phone whose browser paused the tab) only
+/// fills its own queue, and when that is full it is dropped, not waited for.
 const Client = struct {
     ws: WebSocket,
     listen: bool,
-    dead: bool = false,
+    stream: Io.net.Stream,
+    dead: std.atomic.Value(bool) = .init(false),
+    out: Io.Queue(Out) = undefined,
+    out_buf: [4096]Out = undefined,
+
+    const Out = struct { data: []u8, kind: enum { text, pong, close } };
 };
 
 const Hub = struct {
@@ -267,7 +276,7 @@ const Hub = struct {
             if (line.len == 0) continue;
             if (isDiag(line)) {
                 if (report) |r| try r.addDiag(h.gpa, line);
-                if (sender) |s| if (!s.listen) send(s, line);
+                if (sender) |s| if (!s.listen) send(h, s, line);
             } else {
                 if (report) |r| r.cmds += 1;
                 try h.record(line);
@@ -372,7 +381,7 @@ const Hub = struct {
     }
 
     fn broadcast(h: *Hub, line: []const u8) void {
-        for (h.clients.items) |c| if (c.listen) send(c, line);
+        for (h.clients.items) |c| if (c.listen) send(h, c, line);
     }
 
     fn snapshot(h: *Hub, gpa: Allocator, prefix: []const u8) ![]u8 {
@@ -389,11 +398,44 @@ const Hub = struct {
     }
 };
 
-fn send(c: *Client, msg: []const u8) void {
-    if (c.dead) return;
-    c.ws.writeMessage(msg, .text) catch {
-        c.dead = true;
-    };
+/// Queue a text message for a client (never blocks).
+fn send(hub: *Hub, c: *Client, msg: []const u8) void {
+    queueOut(hub, c, msg, .text);
+}
+
+fn queueOut(hub: *Hub, c: *Client, msg: []const u8, kind: @FieldType(Client.Out, "kind")) void {
+    if (c.dead.load(.monotonic)) return;
+    const copy = hub.gpa.dupe(u8, msg) catch return dropClient(hub, c);
+    const n = c.out.put(hub.io, &.{.{ .data = copy, .kind = kind }}, 0) catch 0;
+    if (n == 0) {
+        hub.gpa.free(copy);
+        dropClient(hub, c); // its queue is full: it has stopped reading
+    }
+}
+
+/// Give up on a client: no more sends; its socket is shut, which also ends a
+/// write stuck on it and its reading loop.
+fn dropClient(hub: *Hub, c: *Client) void {
+    if (c.dead.swap(true, .monotonic)) return;
+    std.log.warn("a viewer stopped reading; dropped it (it reconnects when it wakes)", .{});
+    c.out.close(hub.io);
+    c.stream.shutdown(hub.io, .both) catch {};
+}
+
+/// A client's writer: sends its queued messages, in order, until the queue is
+/// closed and empty.
+fn writeOut(hub: *Hub, c: *Client) void {
+    while (true) {
+        const item = c.out.getOneUncancelable(hub.io) catch return;
+        defer hub.gpa.free(item.data);
+        if (c.dead.load(.monotonic)) continue;
+        const op: std.http.Server.WebSocket.Opcode = switch (item.kind) {
+            .text => .text,
+            .pong => .pong,
+            .close => .connection_close,
+        };
+        c.ws.writeMessage(item.data, op) catch dropClient(hub, c);
+    }
 }
 
 fn opName(line: []const u8) []const u8 {
@@ -660,7 +702,7 @@ fn handleConn(hub: *Hub, stream: Io.net.Stream) Io.Cancelable!void {
 
         switch (req.upgradeRequested()) {
             .websocket => |key| if (std.mem.eql(u8, path, "/ws")) {
-                handleWs(hub, &req, key orelse return, query) catch |err|
+                handleWs(hub, &req, key orelse return, query, stream) catch |err|
                     std.log.debug("ws closed: {s}", .{@errorName(err)});
                 return;
             },
@@ -1169,7 +1211,7 @@ fn mimeType(path: []const u8) []const u8 {
     return "application/octet-stream";
 }
 
-fn handleWs(hub: *Hub, req: *std.http.Server.Request, key: []const u8, query: []const u8) !void {
+fn handleWs(hub: *Hub, req: *std.http.Server.Request, key: []const u8, query: []const u8, stream: Io.net.Stream) !void {
     const gpa = hub.gpa;
     const listen = !std.mem.eql(u8, queryParam(query, "listen") orelse "1", "0");
     var st = vcl.Stream.init(modeFrom(query));
@@ -1177,16 +1219,23 @@ fn handleWs(hub: *Hub, req: *std.http.Server.Request, key: []const u8, query: []
 
     const client = try gpa.create(Client);
     defer gpa.destroy(client);
-    client.* = .{ .ws = try req.respondWebSocket(.{ .key = key }), .listen = listen };
+    client.* = .{ .ws = try req.respondWebSocket(.{ .key = key }), .listen = listen, .stream = stream };
+    client.out = .init(&client.out_buf);
+    try client.ws.flush();
+    // From here on only this task writes to the socket.
+    var writer = try hub.io.concurrent(writeOut, .{ hub, client });
+    defer {
+        client.out.close(hub.io);
+        writer.await(hub.io);
+    }
 
     {
         hub.lock();
         defer hub.unlock();
-        try client.ws.flush();
         if (listen) {
             const snap = try hub.snapshot(gpa, "{\"op\":\"replay\",\"cmds\":[");
             defer gpa.free(snap);
-            send(client, snap);
+            send(hub, client, snap);
         }
         try hub.clients.append(gpa, client);
     }
@@ -1202,12 +1251,8 @@ fn handleWs(hub: *Hub, req: *std.http.Server.Request, key: []const u8, query: []
 
     while (true) {
         const msg = client.ws.readSmallMessage() catch |err| {
-            if (err == error.ConnectionClose) {
-                // Echo the close frame so clients see a clean shutdown.
-                hub.lock();
-                defer hub.unlock();
-                client.ws.writeMessage("", .connection_close) catch {};
-            }
+            // Echo the close frame so clients see a clean shutdown.
+            if (err == error.ConnectionClose) queueOut(hub, client, "", .close);
             return err;
         };
         switch (msg.opcode) {
@@ -1216,13 +1261,9 @@ fn handleWs(hub: *Hub, req: *std.http.Server.Request, key: []const u8, query: []
                 defer hub.unlock();
                 try hub.ingest(&st, msg.data, false, client, null);
             },
-            .ping => {
-                hub.lock();
-                defer hub.unlock();
-                client.ws.writeMessage(msg.data, .pong) catch return;
-            },
+            .ping => queueOut(hub, client, msg.data, .pong),
             else => {},
         }
-        if (client.dead) return;
+        if (client.dead.load(.monotonic)) return;
     }
 }
