@@ -3,7 +3,8 @@
 
 Starts and stops `vcl serve` and the tutor (tools/tutor), with their options:
 port, reach from the headset, a lesson library, Claude Code or the API, model,
-effort, and which session (new, an earlier one, or a copy of a Claude Code
+effort, the folders the tutor may read, the course a session follows (a book or
+syllabus), and which session (new, an earlier one, or a copy of a Claude Code
 session). Shows the tutor's state live, the board and the Home page (sessions,
 notes to revisit, the drawing library) in tabs, the lessons with a design
 check, the headset (adb), and both programs' logs.
@@ -35,7 +36,7 @@ except ImportError:
     segno = None
 from PySide6.QtWebSockets import QWebSocket
 from PySide6.QtWidgets import (
-    QApplication, QTabBar, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
+    QApplication, QTabBar, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -113,6 +114,43 @@ def tutor_sessions() -> list[dict]:
         m["dir"] = str(d)
         out.append(m)
     return out[:200]
+
+
+def tutor_courses() -> list[dict]:
+    """The tutor's courses (DATA/courses/NAME/course.json), by name."""
+    out = []
+    root = DATA / "courses"
+    if not root.is_dir():
+        return out
+    for d in sorted(root.iterdir()):
+        try:
+            c = json.loads((d / "course.json").read_text())
+        except (OSError, ValueError):
+            continue
+        c["name"] = d.name
+        c["outline"] = (d / "outline.md").is_file()
+        out.append(c)
+    return out
+
+
+def course_name(title: str) -> str:
+    """A course's directory name from its title (as the tutor wants: a-z, 0-9, -)."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "course"
+
+
+def make_course(title: str, material: list[str]) -> str:
+    """Make a course the way the tutor does (tools/tutor: createCourse); returns its name."""
+    base = name = course_name(title)
+    n = 2
+    while (DATA / "courses" / name).exists():
+        name, n = f"{base}-{n}", n + 1
+    d = DATA / "courses" / name
+    d.mkdir(parents=True)
+    (d / "course.json").write_text(json.dumps({
+        "title": title, "material": material,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+    }, indent=2))
+    return name
 
 
 TAG = re.compile(r"<[^>]+>")
@@ -411,13 +449,61 @@ class Main(QMainWindow):
         f.addRow("Through", self.via)
         f.addRow("Model", self.model)
         f.addRow("Effort", self.effort)
+        # Folders it may read (read-only; a course's material is added by itself).
+        self.read_list = QListWidget()
+        self.read_list.setMaximumHeight(72)
+        self.read_list.setToolTip("The teacher can read and search these folders, nothing else, and can't change anything")
+        try:
+            dirs = json.loads(self.settings.value("read", "[]"))
+        except ValueError:
+            dirs = []
+        for d in dirs:
+            self.read_list.addItem(d)
+        add = QPushButton("Add folder…", clicked=self.add_read)
+        rm = QPushButton("Remove", clicked=self.remove_read)
+        rrow = QHBoxLayout()
+        rrow.addWidget(add)
+        rrow.addWidget(rm)
+        read_label = QLabel("Can read")
+        read_label.setToolTip(self.read_list.toolTip())
+        f.addRow(read_label, self.read_list)
+        f.addRow("", rrow)
         f.addRow(self.tutor_state)
         f.addRow(row)
         return box
 
+    def read_dirs(self) -> list[str]:
+        return [self.read_list.item(i).text() for i in range(self.read_list.count())]
+
+    def add_read(self):
+        d = QFileDialog.getExistingDirectory(self, "A folder the tutor may read", str(Path.home()))
+        if d and d not in self.read_dirs():
+            self.read_list.addItem(d)
+            self.read_changed()
+
+    def remove_read(self):
+        for it in self.read_list.selectedItems():
+            self.read_list.takeItem(self.read_list.row(it))
+        self.read_changed()
+
+    def read_changed(self):
+        self.save()
+        if self.state:
+            self.send({"cmd": "read", "dirs": self.read_dirs()})
+
     def session_box(self) -> QGroupBox:
         box = QGroupBox("SESSION")
         v = QVBoxLayout(box)
+        crow = QHBoxLayout()
+        crow.addWidget(QLabel("Course"))
+        self.course_pick = QComboBox()
+        self.course_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.course_pick.setMinimumContentsLength(14)
+        self.course_pick.setToolTip("A new session follows this course: its outline, its material (which the teacher may read) and your progress")
+        self.course_pick.activated.connect(lambda: (self.mode_new.setChecked(True), self.save()))
+        crow.addWidget(self.course_pick, 1)
+        crow.addWidget(QPushButton("New…", clicked=self.new_course))
+        v.addLayout(crow)
         self.mode_new = QRadioButton("New session")
         self.mode_resume = QRadioButton("Resume")
         self.mode_from = QRadioButton("Start from a Claude Code session")
@@ -454,8 +540,60 @@ class Main(QMainWindow):
         v.addLayout(docs)
         self.write_notes = QPushButton("Write study notes", clicked=lambda: self.send({"cmd": "summary"}))
         v.addWidget(self.write_notes)
+        cdocs = QHBoxLayout()
+        self.outline_btn = QPushButton("Course outline", clicked=lambda: self.send({"cmd": "get", "what": "outline"}))
+        self.progress_btn = QPushButton("Course progress", clicked=lambda: self.send({"cmd": "get", "what": "progress"}))
+        cdocs.addWidget(self.outline_btn)
+        cdocs.addWidget(self.progress_btn)
+        v.addLayout(cdocs)
         self.fill_sessions()
+        self.fill_courses()
         return box
+
+    def fill_courses(self, select: str | None = None):
+        cur = select or self.course_pick.currentData() or self.settings.value("course", "")
+        self.course_pick.clear()
+        self.course_pick.addItem("No course", "")
+        for c in tutor_courses():
+            self.course_pick.addItem(c.get("title") or c["name"], c["name"])
+        self.course_pick.setCurrentIndex(max(0, self.course_pick.findData(cur)))
+
+    def new_course(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("New course")
+        form = QFormLayout(dlg)
+        title = QLineEdit(placeholderText="e.g. Mathematics for Machine Learning")
+        material = QLineEdit(placeholderText="the book, notes or syllabus")
+        pick_dir = QPushButton("Folder…", clicked=lambda: (d := QFileDialog.getExistingDirectory(dlg, "The course's material", str(Path.home()))) and material.setText(d))
+        pick_file = QPushButton("File…", clicked=lambda: (f := QFileDialog.getOpenFileName(dlg, "The course's material", str(Path.home()), "Books and notes (*.pdf *.md *.txt *.tex *.html *.epub);;Any file (*)")[0]) and material.setText(f))
+        mrow = QHBoxLayout()
+        mrow.addWidget(material, 1)
+        mrow.addWidget(pick_dir)
+        mrow.addWidget(pick_file)
+        hint = QLabel("The teacher reads the material (and only it, plus the folders under “Can read”), writes an outline from it in the first session, and keeps your progress between sessions.")
+        hint.setWordWrap(True)
+        hint.setProperty("muted", True)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow("Title", title)
+        form.addRow("Material", mrow)
+        form.addRow(hint)
+        form.addRow(buttons)
+        dlg.resize(560, dlg.sizeHint().height())
+        if dlg.exec() != QDialog.Accepted:
+            return
+        t, m = title.text().strip(), material.text().strip()
+        if not t or not m or not Path(m).expanduser().exists():
+            QMessageBox.warning(self, "VCL", "A course needs a title and its material (a folder or file that exists).")
+            return
+        name = make_course(t, [str(Path(m).expanduser().resolve())])
+        self.fill_courses(select=name)
+        self.mode_new.setChecked(True)
+        self.save()
+        if self.tutor.running() and self.state and QMessageBox.question(
+                self, "VCL", f"Start a session in “{t}” now?") == QMessageBox.Yes:
+            self.send({"cmd": "new", "course": name})
 
     def headset_box(self) -> QGroupBox:
         box = QGroupBox("HEADSET")
@@ -577,6 +715,10 @@ class Main(QMainWindow):
                 "--model", self.model.currentData(), "--effort", self.effort.currentText()]
         if self.opts.get("data"):
             args += ["--data", self.opts["data"]]
+        for d in self.read_dirs():
+            args += ["--read", d]
+        if self.course_pick.currentData() and not self.mode_resume.isChecked():  # a resumed session keeps its own course
+            args += ["--course", self.course_pick.currentData()]
         if self.mode_resume.isChecked() and self.resume_pick.currentData():
             args += ["--resume", self.resume_pick.currentData()]
         elif self.mode_from.isChecked() and self.from_pick.currentData():
@@ -681,6 +823,11 @@ class Main(QMainWindow):
                 self.show_doc(m)
             elif k == "error":
                 self.statusBar().showMessage(f"Tutor: {m.get('text')}", 8000)
+            elif k == "reading":
+                self.statusBar().showMessage(f"Tutor {m.get('text')}", 6000)
+            elif k == "course":
+                self.statusBar().showMessage(f"Course {m.get('what')} updated", 6000)
+                self.fill_courses()
             elif k == "note":
                 n = m.get("note", {})
                 self.statusBar().showMessage(f"Note ({n.get('tag')}): {n.get('text')}", 8000)
@@ -702,14 +849,14 @@ class Main(QMainWindow):
             self.start_tutor()
             return
         if self.mode_new.isChecked():
-            self.send({"cmd": "new"})
+            self.send({"cmd": "new", "course": self.course_pick.currentData() or None})
         elif self.mode_resume.isChecked() and self.resume_pick.currentData():
             self.send({"cmd": "resume", "id": self.resume_pick.currentData()})
         elif self.mode_from.isChecked() and self.from_pick.currentData():
             self.send({"cmd": "fork", "from": self.from_pick.currentData()})
 
     def show_doc(self, m: dict):
-        names = {"summary": "Study notes", "notes": "Notes", "transcript": "Transcript"}
+        names = {"summary": "Study notes", "notes": "Notes", "transcript": "Transcript", "outline": "Outline", "progress": "Progress"}
         view = QTextBrowser()
         view.setOpenExternalLinks(True)
         view.setMarkdown(m.get("text") or f"*No {names.get(m.get('what'), 'document').lower()} yet.*")
@@ -852,9 +999,14 @@ class Main(QMainWindow):
         self.via.setEnabled(not tut)
         self.apply_session.setText("Switch the running tutor to this" if tut else "Start the tutor with this")
         self.write_notes.setEnabled(bool(s and s.get("session", {}).get("title")))
+        for b in (self.outline_btn, self.progress_btn):
+            b.setEnabled(bool(s and s.get("course")))
         if s:
             ss = s["session"]
             frm = f"<br>copied from Claude Code session <code>{ss['from'][:8]}</code>" if ss.get("from") else ""
+            course = s.get("course")
+            if course:
+                frm += f"<br>course: <b>{course['title']}</b>{'' if course.get('outline') else ' (outline on the first question)'}"
             resume = (s.get("claude") or {}).get("resume")
             self.current.setText(
                 f"<b>{ss.get('title') or 'New session'}</b> · {ss.get('turns', 0)} turns · {len(s.get('notes', []))} notes{frm}"
@@ -885,6 +1037,8 @@ class Main(QMainWindow):
         st.setValue("via", self.via.currentData())
         st.setValue("model", self.model.currentData())
         st.setValue("effort", self.effort.currentText())
+        st.setValue("read", json.dumps(self.read_dirs()))
+        st.setValue("course", self.course_pick.currentData() or "")
 
     def closeEvent(self, ev):
         running = [p.name for p in (self.server, self.tutor) if p.running()]

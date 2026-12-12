@@ -4,7 +4,7 @@
 import { markdown, typeset } from './markdown.js';
 
 const MODEL_NAMES = { 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
-const DOC_NAMES = { transcript: 'Transcript', notes: 'Notes', summary: 'Study notes' };
+const DOC_NAMES = { transcript: 'Transcript', notes: 'Notes', summary: 'Study notes', outline: 'Outline', progress: 'Progress' };
 const TAG_NAMES = { revisit: 'revisit', misconception: 'misconception', next: 'next', solid: 'solid', note: 'note' };
 
 export class TutorPanel {
@@ -42,6 +42,28 @@ export class TutorPanel {
       if (!/^[A-Za-z_]\w*$/.test(name)) return this.log('warning', 'give it a plain name: letters, digits, _');
       this.send({ cmd: 'keep', id, name });
       $('#t-keep-name').value = '';
+    };
+    $('#t-courses').onclick = () => {
+      const box = $('#t-course-list');
+      box.hidden = !box.hidden;
+      if (!box.hidden) { $('#t-course-items').innerHTML = '<li class="muted">Loading…</li>'; this.send({ cmd: 'courses' }); }
+    };
+    for (const what of ['outline', 'progress']) $(`#t-open-${what}`).onclick = () => this.send({ cmd: 'get', what });
+    $('#t-course-new').onsubmit = (e) => {
+      e.preventDefault();
+      const f = e.target, title = f.title.value.trim(), material = f.material.value.trim();
+      const name = slug(title).slice(0, 40);
+      if (!title || !material) return;
+      this.send({ cmd: 'newcourse', name, title, material: [material], start: true });
+      f.reset();
+      $('#t-course-list').hidden = true;
+    };
+    $('#t-read-add').onsubmit = (e) => {
+      e.preventDefault();
+      const dir = e.target.dir.value.trim();
+      if (!dir || !this.state) return;
+      this.send({ cmd: 'read', dirs: [...this.ownRead(), dir] });
+      e.target.reset();
     };
     $('#t-model').onchange = (e) => this.send({ cmd: 'set', model: e.target.value });
     $('#t-effort').onchange = (e) => this.send({ cmd: 'set', effort: e.target.value });
@@ -109,6 +131,13 @@ export class TutorPanel {
     } else if (m.kind === 'kept') {
       this.log('info', `kept ${m.id} as ${m.name}: later sessions can place it with use ${m.name}`);
       this.send({ cmd: 'library' });
+    } else if (m.kind === 'courses') {
+      this.renderCourses(m.list, m.current);
+    } else if (m.kind === 'course') {
+      this.hello(); // its outline or progress changed
+    } else if (m.kind === 'reading') {
+      this.reading = m.text;
+      this.renderLive();
     } else if (m.kind === 'sessions') {
       this.renderSessions(m.list, m.current);
     } else if (m.kind === 'doc') {
@@ -148,14 +177,11 @@ export class TutorPanel {
     $('#t-off').hidden = !!s;
     $('#t-on').hidden = !s;
     if (!s) return;
-    $('#t-live').dataset.state = live;
-    const who = s.via === 'api' ? 'Claude API' : 'Claude Code';
-    $('#t-live-text').textContent = {
-      idle: `Tutor connected · ${who} starts on your next question`,
-      ready: `Active · ${who}${s.claude?.pid ? ` running (pid ${s.claude.pid})` : ''}`,
-      thinking: `Thinking · ${who}`,
-    }[live];
+    if (!s.busy) this.reading = null;
+    this.renderLive();
     this.renderOrigin();
+    this.renderCourse();
+    this.renderRead();
     $('#t-via').textContent = `${s.via === 'api' ? 'Claude API' : 'Claude Code'} · ${MODEL_NAMES[s.model] ?? s.model}${s.busy ? ' · thinking…' : ''}${s.waiting ? ` · sends your answers after ${s.waiting} more` : ''}`;
     $('#t-title').textContent = s.session.title || 'New session';
     $('#t-meta').textContent = s.session.title
@@ -167,6 +193,84 @@ export class TutorPanel {
     if (!this.waitingSummary) $('#t-summary').disabled = !s.session.title;
     this.renderNotes();
     if (!$('#t-sessions').hidden) this.send({ cmd: 'sessions' });
+  }
+
+  renderLive() {
+    const s = this.state, live = this.liveState();
+    if (!s) return;
+    this.q('#t-live').dataset.state = live;
+    const who = s.via === 'api' ? 'Claude API' : 'Claude Code';
+    this.q('#t-live-text').textContent = {
+      idle: `Tutor connected · ${who} starts on your next question`,
+      ready: `Active · ${who}${s.claude?.pid ? ` running (pid ${s.claude.pid})` : ''}`,
+      thinking: this.reading ? `Reading · ${this.reading.replace(/^read /, '')}` : `Thinking · ${who}`,
+    }[live];
+  }
+
+  /** The course this session follows: its progress, outline and progress documents. */
+  renderCourse() {
+    const c = this.state.course, $ = this.q;
+    $('#t-course-title').textContent = c ? c.title : 'No course';
+    $('#t-course-meta').textContent = c
+      ? (c.outline ? 'Following its outline' : 'The teacher writes the outline from the material on the first question')
+      : 'Free conversation. Pick a course to follow a book or syllabus.';
+    $('#t-course-docs').hidden = !c;
+    const prog = $('#t-course-progress');
+    prog.hidden = !c?.progress?.trim();
+    if (!prog.hidden) prog.innerHTML = markdown(c.progress);
+  }
+
+  renderCourses(list, current) {
+    const ul = this.q('#t-course-items');
+    const item = (label, sub, disabled, onclick) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.className = 'ghost session';
+      b.disabled = disabled;
+      b.innerHTML = '<span></span><small></small>';
+      b.firstChild.textContent = label;
+      b.lastChild.textContent = sub;
+      b.onclick = onclick;
+      li.append(b);
+      return li;
+    };
+    const start = (course) => () => {
+      if (!confirm(course ? 'Start a new session in this course? The current one stays saved.' : 'Start a new session without a course? The current one stays saved.')) return;
+      this.send({ cmd: 'new', course });
+      this.q('#t-course-list').hidden = true;
+    };
+    ul.replaceChildren(
+      ...list.map((c) => item(c.title, `${plural(c.sessions, 'session')}${c.outline ? '' : ' · no outline yet'}${c.name === current ? ' · this session' : ''} · ${c.material.join(', ')}`, false, start(c.name))),
+      ...(current ? [item('No course', 'A free conversation', false, start(null))] : []),
+    );
+    if (!list.length) ul.innerHTML = '<li class="muted">No courses yet: make one below.</li>';
+  }
+
+  /** The folders given with --read or added here (a course's material is added by itself). */
+  ownRead() { return this.state?.read_own ?? []; }
+
+  renderRead() {
+    const ul = this.q('#t-read'), s = this.state, own = new Set(this.ownRead());
+    if (!s.read?.length) { ul.innerHTML = '<li class="muted">None: the teacher can\'t see your files. Add a folder to let it read (and search) it.</li>'; return; }
+    ul.replaceChildren(...s.read.map((d) => {
+      const li = document.createElement('li');
+      const code = document.createElement('code');
+      code.textContent = d;
+      li.append(code);
+      if (own.has(d)) {
+        const b = document.createElement('button');
+        b.className = 'ghost';
+        b.textContent = 'Remove';
+        b.onclick = () => this.send({ cmd: 'read', dirs: this.ownRead().filter((x) => x !== d) });
+        li.append(b);
+      } else {
+        const tag = document.createElement('small');
+        tag.className = 'muted';
+        tag.textContent = 'course';
+        li.append(tag);
+      }
+      return li;
+    }));
   }
 
   /** The drawings that can be kept, and those already kept. */
@@ -246,9 +350,10 @@ export class TutorPanel {
     const name = DOC_NAMES[m.what] ?? m.what;
     this.docText = m.text || '';
     this.docFile = `${slug(m.title || 'session')}-${m.what}.md`;
+    if (m.what === 'outline' || m.what === 'progress') this.docEmpty = m.what === 'outline' ? 'No outline yet: the teacher writes it from the material on the first question.' : 'No progress yet.';
     this.doc.querySelector('#doc-title').textContent = `${name}: ${m.title || 'this session'}`;
     this.doc.querySelector('#doc-path').textContent = m.path ?? '';
-    this.docEmpty = `No ${name.toLowerCase()} yet.`;
+    if (m.what !== 'outline' && m.what !== 'progress') this.docEmpty = `No ${name.toLowerCase()} yet.`;
     this.renderDoc();
     this.doc.hidden = false;
   }

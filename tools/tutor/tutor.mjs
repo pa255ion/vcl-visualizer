@@ -9,6 +9,15 @@
 //   node tools/tutor/tutor.mjs [--server http://127.0.0.1:8080] [--model claude-opus-5-5]
 //                              [--effort low|medium|high|xhigh|max] [--via api|claude]
 //                              [--data DIR] [--resume ID|last] [--from-session CLAUDE_ID]
+//                              [--read DIR]… [--course NAME [--title T] [--material PATH]…]
+//
+// --read: folders the teacher may read (read-only: Claude Code's Read, Grep and Glob,
+// limited to them; nothing else on the machine, no editing, no shell). Repeatable.
+//
+// --course: sessions follow a course: DIR/courses/NAME/ holds course.json (its title and
+// material: folders or files, which the teacher may read), outline.md (written by the
+// teacher from the material on the first session) and progress.md (kept up to date as
+// you go). A new course needs --material (and optionally --title).
 //
 // --from-session: start from an existing Claude Code session (an ID, or its first
 // characters): the tutor works on a copy of it (the original is untouched), so the
@@ -27,15 +36,18 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { fileTools } from './files.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
+const optAll = (name) => argv.flatMap((a, i) => (a === name && argv[i + 1] != null ? [argv[i + 1]] : []));
+const expand = (p) => path.resolve(p.replace(/^~(?=$|\/)/, os.homedir()));
 const SERVER = opt('--server', 'http://127.0.0.1:8080').replace(/\/$/, '');
 const VIA = opt('--via', process.env.ANTHROPIC_API_KEY ? 'api' : 'claude');
 const CLAUDE_BIN = opt('--claude-bin', process.env.VCL_CLAUDE_BIN || 'claude');
@@ -43,7 +55,7 @@ const DATA = path.resolve(opt('--data', path.join(process.env.XDG_DATA_HOME || p
 const INTERACTIVE = process.stdin.isTTY && !argv.includes('--no-repl');
 if (VIA !== 'api' && VIA !== 'claude') { console.error(`--via must be api or claude, not ${VIA}`); process.exit(2); }
 const WS = SERVER.replace(/^http/, 'ws') + '/ws';
-const settings = { model: opt('--model', 'claude-opus-5-5'), effort: opt('--effort', 'medium') };
+const settings = { model: opt('--model', 'claude-opus-5-5'), effort: opt('--effort', 'medium'), read: optAll('--read').map(expand) };
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -63,7 +75,17 @@ Keeping the learner's study notes:
 - Note what the learner's questions and answers reveal, not what you taught. Most replies need no note; a wrong or unsure answer usually does.
 - A [library] line lists drawings kept from earlier sessions: they are already defined, so place one with \`use NAME x,y\` (size= and color= to adjust) instead of drawing it again.
 - When you have drawn something worth reusing in later lessons (a sketch, a diagram), keep it: a \`\`\`keep fence with one line per drawing, \`NAME ID what it shows\` (NAME: a new plain name for the library; ID: its name on the board), e.g. \`flower f a five-petal flower with stem and leaf\`. Neither spoken nor drawn. Keep only what you would want again, not every drawing. Only drawings placed at one point can be kept (a sketch, svg, text, tex, node, code, table, nn, grid, block…); to keep loose shapes, draw them as one sketch.
-- A [study notes] message asks for the full write-up of the session so far. Reply with Markdown only (headings, lists, $…$ maths are fine there): it is saved to a file, not spoken or drawn.`;
+- A [study notes] message asks for the full write-up of the session so far. Reply with Markdown only (headings, lists, $…$ maths are fine there): it is saved to a file, not spoken or drawn.
+
+Reading the learner's files (only when a [files] line lists folders):
+- You can read files in those folders with your file tools (read, search, list); nothing else on their computer, and you cannot change anything. When the learner mentions their own project, notes or code, or your course material, look it up rather than guessing.
+- Search or list first, then read only the part you need. Before a long look, say in a few words what you are checking ("Let me open your parser."): the learner waits in silence while you read.
+- Teach from what you found: put the few relevant lines on the board (a \`code\` block, with the file name in its label), not the whole file.
+
+Courses (only when a [course] message is present):
+- A [course] message gives the course: its material (which you can read), its outline and the learner's progress. Follow the outline in order, teach in the material's notation, use its examples and adapt its exercises into questions, and say where each idea is in the material (chapter, section, page) so the learner can read along.
+- With no outline yet, first look through the material (tables of contents, chapter headings), then write one in an \`\`\`outline fence: Markdown, numbered units with their sections, each with where it is (file, pages), following the material's own structure. Neither spoken nor drawn; it replaces the outline file. Then begin, with a sentence on how the course will go.
+- Keep the progress current: when the learner finishes a section, or you learn where they stand, write a \`\`\`progress fence with the whole progress (it replaces the old one), in short Markdown lines: **Where we are** (unit and section), **Done**, **Shaky** (what to revisit), **Next**.`;
 
 const PRIMER = readFileSync(path.join(here, '../../docs/PRIMER.md'), 'utf8');
 // How to teach so it is remembered (retrieval, spacing, prediction, …), after how to draw.
@@ -102,7 +124,7 @@ const FROM = opt('--from-session', null);
 const ORIGIN = { host: os.hostname(), user: os.userInfo().username, pid: process.pid, cwd: process.cwd(), server: SERVER, since: new Date().toISOString() };
 let session = null;
 
-function newSession(from = null) {
+function newSession(from = null, course = null) {
   const id = randomUUID();
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -112,6 +134,8 @@ function newSession(from = null) {
     dir: path.join(SESSIONS, `${stamp}-${id.slice(0, 8)}`),
     started_claude: false, // a claude session with this id exists (to --resume, not --session-id)
     from, // a Claude Code session this one copies (its history), or null
+    course, // the course it follows (DATA/courses/NAME), or null
+    course_told: false, // the [course] brief went to Claude in this conversation
     notes: [], messages: [], // messages: the API conversation (api only)
     board: [], // the board's commands since its last clear (board.vcl), to rebuild it on resume
   };
@@ -140,7 +164,7 @@ function listSessions() {
     try {
       const m = JSON.parse(readFileSync(path.join(SESSIONS, d, 'session.json'), 'utf8'));
       const has = (f) => existsSync(path.join(SESSIONS, d, f));
-      return { id: m.id, title: m.title, started: m.started, updated: m.updated, turns: m.turns, via: m.via, notes: m.note_count ?? 0, summary: has('summary.md'), dir: path.join(SESSIONS, d) };
+      return { id: m.id, title: m.title, started: m.started, updated: m.updated, turns: m.turns, via: m.via, notes: m.note_count ?? 0, summary: has('summary.md'), course: m.course ?? null, dir: path.join(SESSIONS, d) };
     } catch { return null; }
   }).filter(Boolean);
 }
@@ -304,6 +328,77 @@ function keep(id, name, about = '') {
   return null;
 }
 
+// ───────────── courses ─────────────
+// DATA/courses/NAME/: course.json ({title, material: [paths], created}), outline.md and
+// progress.md (both written by the teacher, in ```outline and ```progress fences).
+
+const COURSES = path.join(DATA, 'courses');
+const COURSE_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const readOr = (f, def = '') => { try { return readFileSync(f, 'utf8'); } catch { return def; } };
+
+function loadCourse(name) {
+  if (!name || !COURSE_NAME.test(name)) return null;
+  const dir = path.join(COURSES, name);
+  try {
+    const c = JSON.parse(readFileSync(path.join(dir, 'course.json'), 'utf8'));
+    return { ...c, name, dir, outline: readOr(path.join(dir, 'outline.md')), progress: readOr(path.join(dir, 'progress.md')) };
+  } catch { return null; }
+}
+
+function listCourses() {
+  if (!existsSync(COURSES)) return [];
+  const all = sessionDirs().map((d) => { try { return JSON.parse(readFileSync(path.join(SESSIONS, d, 'session.json'), 'utf8')); } catch { return null; } }).filter(Boolean);
+  return readdirSync(COURSES).sort().map(loadCourse).filter(Boolean).map((c) => {
+    const mine = all.filter((x) => x.course === c.name);
+    return { name: c.name, title: c.title, material: c.material, dir: c.dir, outline: !!c.outline.trim(), progress: c.progress, sessions: mine.length, updated: mine[0]?.updated ?? c.created };
+  });
+}
+
+/** A new course. Returns an error message, or null. */
+function createCourse({ name, title, material }) {
+  if (!COURSE_NAME.test(name ?? '')) return `"${name}" isn't a course name (lowercase letters, digits and -)`;
+  if (loadCourse(name)) return `there is already a course called ${name}`;
+  const paths = (material ?? []).map((m) => String(m).trim()).filter(Boolean).map(expand);
+  if (!paths.length) return 'a course needs its material: a folder (or file) of the book, notes or syllabus';
+  const missing = paths.filter((m) => !existsSync(m));
+  if (missing.length) return `not found: ${missing.join(', ')}`;
+  mkdirSync(path.join(COURSES, name), { recursive: true });
+  writeFileSync(path.join(COURSES, name, 'course.json'), JSON.stringify({ title: title?.trim() || name, material: paths, created: new Date().toISOString() }, null, 2));
+  log(`new course ${name}: ${paths.join(', ')}`);
+  return null;
+}
+
+/** Folders the teacher may read now: --read ones and the course's material. */
+function readDirs() {
+  const dirs = [...settings.read];
+  const c = loadCourse(session?.course);
+  for (const m of c?.material ?? []) {
+    try { dirs.push(statSync(m).isDirectory() ? m : path.dirname(m)); } catch { /* gone */ }
+  }
+  return [...new Set(dirs)].filter((d) => existsSync(d));
+}
+
+/** The [course] message for a session's first turn (or after its memory was lost). */
+function courseBrief(c) {
+  const material = c.material.map((m) => `- ${m}`).join('\n');
+  const outline = c.outline.trim()
+    ? `Outline:\n${c.outline.trim()}`
+    : 'Outline: none yet. Look through the material first and write one (an ```outline fence), then begin.';
+  const progress = c.progress.trim() ? `Progress so far:\n${c.progress.trim()}` : 'Progress: this is the first session.';
+  return `[course] "${c.title}"\nMaterial:\n${material}\n\n${outline}\n\n${progress}\n\nPick up where the progress says (unless the learner asks for something else), with a short recap question if it has been a while.`;
+}
+
+/** Save a course document the teacher wrote. */
+function writeCourseDoc(what, lines) {
+  const c = loadCourse(session.course);
+  const text = lines.join('\n').replace(/^\n+|\s+$/g, '');
+  if (!text) return;
+  if (!c) { log(`a \`\`\`${what} fence, but this session has no course; ignored`); return; }
+  writeFileSync(path.join(c.dir, `${what}.md`), `${text}\n`);
+  log(`${what} of ${c.name} updated (${path.join(c.dir, `${what}.md`)})`);
+  tell({ kind: 'course', what, name: c.name });
+}
+
 // ───────────── server links ─────────────
 
 /** A WebSocket that reconnects forever and queues sends while down. */
@@ -345,6 +440,9 @@ function state() {
     claude: VIA === 'claude' ? { running: !!cc, pid: cc?.proc.pid ?? null, work: WORK, resume: session.started_claude ? `cd ${shq(WORK)} && claude --resume ${session.id}` : null } : null,
     session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null, from: session.from ?? null },
     notes: session.notes,
+    course: (() => { const c = loadCourse(session.course); return c ? { name: c.name, title: c.title, material: c.material, outline: !!c.outline.trim(), progress: c.progress } : null; })(),
+    read: readDirs(), // folders the teacher may read: these (--read, or added in the panel) and the course's material
+    read_own: settings.read,
   };
 }
 const shq = (s) => (/^[\w./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
@@ -410,11 +508,11 @@ function endText() {
   if (inFence) emit('```\n');
 }
 
-/** Splits a streamed reply: ```notes and ```keep fences go to `onFence(kind, line)`
- *  (neither spoken nor drawn), everything else to `out`. A line that might open one
- *  is held back until it is known not to. */
+/** Splits a streamed reply: ```notes, ```keep, ```outline and ```progress fences go to
+ *  `onFence(kind, line)` line by line, as written (neither spoken nor drawn), everything
+ *  else to `out`. A line that might open one is held back until it is known not to. */
 function replyFilter(out, onFence) {
-  const KINDS = ['notes', 'keep'];
+  const KINDS = ['notes', 'keep', 'outline', 'progress'];
   let held = '', holding = false, inside = null, lineStart = true;
   const couldOpen = (str) => {
     const t = str.trimStart();
@@ -426,8 +524,8 @@ function replyFilter(out, onFence) {
       for (const c of text) {
         if (inside) {
           if (c !== '\n') { held += c; continue; }
-          const line = held.trim(); held = '';
-          if (line.startsWith('```')) { inside = null; lineStart = true; } else if (line) onFence(inside, line);
+          const line = held.replace(/\r$/, ''); held = '';
+          if (line.trim().startsWith('```')) { inside = null; lineStart = true; } else onFence(inside, line);
           continue;
         }
         if (holding) {
@@ -445,7 +543,7 @@ function replyFilter(out, onFence) {
       }
     },
     end() {
-      if (inside && held.trim() && !held.trim().startsWith('```')) onFence(inside, held.trim());
+      if (inside && held.trim() && !held.trim().startsWith('```')) onFence(inside, held);
       else if (holding) out(held);
       held = ''; holding = false; inside = null; lineStart = true;
     },
@@ -541,6 +639,17 @@ function panel(m) {
     case 'sessions': tell({ kind: 'sessions', list: listSessions(), current: session.id }); break;
     case 'get': sendDoc(m.what, m.id); break;
     case 'review': tell({ kind: 'review', notes: reviewNotes() }); break;
+    case 'courses': tell({ kind: 'courses', list: listCourses(), current: session.course ?? null }); break;
+    case 'newcourse': { // {name, title, material: [paths], start}
+      const err = createCourse(m);
+      if (err) { tell({ kind: 'error', text: `Couldn't make the course: ${err}.` }); break; }
+      tell({ kind: 'courses', list: listCourses(), current: session.course ?? null });
+      if (m.start) enqueue({ kind: 'control', run: () => startNew(null, m.name) });
+      break;
+    }
+    case 'read': // {dirs}: the folders the teacher may read (besides a course's material)
+      enqueue({ kind: 'control', run: () => setReadDirs(m.dirs) });
+      break;
     case 'library': tell({ kind: 'library', items: libraryItems().map(({ text, ...i }) => i), keepable: keepables() }); break;
     case 'keep': {
       const err = keep(m.id, m.name, m.about ?? '');
@@ -554,7 +663,11 @@ function panel(m) {
       tell({ kind: 'library', items: libraryItems().map(({ text, ...i }) => i), keepable: keepables() });
       break;
     }
-    case 'new': enqueue({ kind: 'control', run: () => startNew() }); break;
+    case 'new': { // {course}: a course to follow (null for none; left out: the current one)
+      if (m.course && !loadCourse(m.course)) { tell({ kind: 'error', text: `No course ${m.course}.` }); break; }
+      enqueue({ kind: 'control', run: () => startNew(null, m.course) });
+      break;
+    }
     case 'fork': { // a new session copying a Claude Code session
       const found = VIA === 'claude' ? findClaudeSession(m.from) : null;
       if (!found?.id) { tell({ kind: 'error', text: VIA !== 'claude' ? 'Starting from a Claude Code session needs --via claude.' : found?.ambiguous ? `${m.from} matches ${found.ambiguous} sessions; give more of its ID.` : `No Claude Code session ${m.from}.` }); break; }
@@ -570,6 +683,12 @@ function panel(m) {
 
 /** A session's document (this session's, or an earlier one's by id). */
 function sendDoc(what, id) {
+  if (what === 'outline' || what === 'progress') { // a course's: by name (id), or this session's course
+    const c = loadCourse(id ?? session.course);
+    if (!c) { tell({ kind: 'error', text: id ? `no course ${id}` : 'This session follows no course.' }); return; }
+    tell({ kind: 'doc', what, id: c.name, title: c.title, path: path.join(c.dir, `${what}.md`), text: c[what] });
+    return;
+  }
   const name = { transcript: 'transcript.md', notes: 'notes.md', summary: 'summary.md' }[what];
   if (!name) return;
   const s = id && id !== session.id ? loadSession(id) : session;
@@ -594,10 +713,11 @@ function reviewNotes() {
   return out.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
-function startNew(from = null) {
+function startNew(from = null, course = undefined) {
   stopClaude();
-  newSession(from);
-  log(from ? `new session, from Claude Code session ${from}` : 'new session');
+  newSession(from, course === undefined ? session?.course ?? null : course);
+  const c = loadCourse(session.course);
+  log(`new session${from ? `, from Claude Code session ${from}` : ''}${c ? `, in the course "${c.title}"` : ''}`);
   post('/vcl', 'clear\nboard\n'); // a fresh board for a fresh conversation
   tell(state());
 }
@@ -607,10 +727,23 @@ function resume(ref) {
   if (!s) { tell({ kind: 'error', text: `no session ${ref}` }); log(`no session ${ref}`); return; }
   stopClaude();
   if (s.via !== VIA) log(`note: session ${s.id.slice(0, 8)} was held ${s.via === 'api' ? 'through the API' : 'in Claude Code'}; resuming it ${VIA === 'api' ? 'through the API' : 'in Claude Code'} starts its memory afresh (its files continue)`);
-  if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; }
+  if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; s.course_told = false; }
   session = s;
   log(`resumed "${s.title}" (${s.turns} turns, ${s.notes.length} notes, ${s.board.length} board commands)`);
   restoreBoard();
+  tell(state());
+}
+
+function setReadDirs(dirs) {
+  const next = [...new Set((Array.isArray(dirs) ? dirs : []).map((d) => String(d).trim()).filter(Boolean).map(expand))];
+  const missing = next.filter((d) => !existsSync(d));
+  if (missing.length) tell({ kind: 'error', text: `Not found (left out): ${missing.join(', ')}` });
+  const ok = next.filter((d) => existsSync(d));
+  if (ok.join('\n') !== settings.read.join('\n')) {
+    settings.read = ok;
+    stopClaude(); // the next turn restarts it with these folders, resuming the conversation
+    log(ok.length ? `may read: ${ok.join(', ')}` : 'reads no files');
+  }
   tell(state());
 }
 
@@ -653,6 +786,10 @@ async function pump() {
       if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
       const files = await assetFiles();
       if (files.length) content.push({ type: 'text', text: `[assets] ${files.map((f) => `assets/${f}`).join(', ')}` });
+      const dirs = readDirs();
+      if (dirs.length) content.push({ type: 'text', text: `[files] You can read: ${dirs.join(', ')}` });
+      const course = loadCourse(session.course);
+      if (course && !session.course_told) { content.push({ type: 'text', text: courseBrief(course) }); session.course_told = true; }
       const lib = libraryItems();
       if (lib.length) content.push({ type: 'text', text: `[library] ${lib.map((i) => `${i.name} (${i.op}${i.about ? `: ${i.about}` : ''})`).join(', ')}` });
       if (session.from && session.turns === 0 && item.kind === 'ask')
@@ -670,7 +807,9 @@ async function pump() {
       const about = item.kind === 'ask' ? q : session.title;
       replyNo++;
       replying = true;
+      looked = [];
       const { text, errors } = await turn(content, { about });
+      if (looked.length) transcript('Tutor looked at', looked.map((l) => `- ${l}`).join('\n'));
       if (text.trim()) transcript('Tutor', text);
       if (errors.length) {
         log(`repairing ${errors.length} line(s)`);
@@ -714,12 +853,15 @@ async function turn(userContent, { silent = false, about = '' } = {}) {
   await post('/status', 'thinking');
   let text = '';
   const keeps = []; // ```keep lines: "NAME ID [what it is]"
-  const filter = replyFilter((s) => { text += s; emit(s); if (INTERACTIVE) process.stdout.write(s); },
-    (kind, line) => (kind === 'notes' ? addNote(line, about) : keeps.push(line)));
+  const docs = { outline: null, progress: null }; // ```outline / ```progress: the whole document
+  const filter = replyFilter((s) => { text += s; emit(s); if (INTERACTIVE) process.stdout.write(s); }, (kind, line) => {
+    if (kind === 'notes') { if (line.trim()) addNote(line.trim(), about); } else if (kind === 'keep') { if (line.trim()) keeps.push(line.trim()); } else (docs[kind] ??= []).push(line);
+  });
   const onText = silent ? (s) => { text += s; } : (s) => filter.push(s);
-  const ok = await (VIA === 'api' ? apiTurn : claudeTurn)(userContent, onText);
+  const ok = await (VIA === 'api' ? apiTurn : claudeTurn)(userContent, onText, onTool);
   if (!silent) { filter.end(); endText(); }
   if (!silent && ok) recordBoard(text);
+  for (const what of ['outline', 'progress']) if (docs[what]) writeCourseDoc(what, docs[what]);
   for (const k of keeps) {
     const [name, id, ...about] = k.replace(/^[-*]\s*/, '').split(/\s+/);
     const err = keep(id, name, about.join(' '));
@@ -729,6 +871,24 @@ async function turn(userContent, { silent = false, about = '' } = {}) {
   await new Promise((r) => setTimeout(r, 250)); // let the last diagnostics arrive
   await post('/status', 'idle');
   return { text, errors: silent ? [] : turnErrors };
+}
+
+/** The teacher looked at a file: say so (log, Tutor panel, transcript). */
+let looked = [];
+function onTool(name, input = {}) {
+  const what = describeTool(name, input);
+  looked.push(what);
+  log(what);
+  tell({ kind: 'reading', text: what });
+}
+function describeTool(name, i) {
+  const home = os.homedir();
+  const p = (f) => (f ? (f.startsWith(home) ? `~${f.slice(home.length)}` : f) : '');
+  const where = i.path ?? i.dir;
+  if (/read/i.test(name)) return `read ${p(i.file_path ?? i.path)}${i.pages ? ` (pages ${i.pages})` : i.offset ? ` (from line ${i.offset})` : ''}`;
+  if (/grep|search/i.test(name)) return `searched for "${i.pattern}"${where ? ` in ${p(where)}` : ''}`;
+  if (/glob|list/i.test(name)) return `listed ${i.pattern ?? ''}${where ? ` in ${p(where)}` : ''}`;
+  return name;
 }
 
 // ───────────── via the API ─────────────
@@ -741,23 +901,40 @@ function echoable(content) {
   return content.filter((b, i) => i > last || b.type === 'text');
 }
 
-async function apiTurn(userContent, onText) {
+const files = fileTools(readDirs);
+
+async function apiTurn(userContent, onText, onTool = () => {}) {
   const messages = session.messages; // append-only conversation history
+  const mark = messages.length;
   messages.push({ role: 'user', content: userContent });
   try {
-    const stream = client.beta.messages.stream({
-      model: settings.model,
-      max_tokens: 32000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default', // on a safety-classifier decline, retry on Anthropic's recommended model
-      cache_control: { type: 'ephemeral' },
-      system: SYSTEM,
-      output_config: { effort: settings.effort },
-      messages,
-    });
-    stream.on('text', onText);
-    const msg = await stream.finalMessage();
-    if (msg.content.length) messages.push({ role: 'assistant', content: echoable(msg.content) });
+    let msg, last = '\n';
+    // Round trips while the teacher reads files (read-only tools over the allowed folders).
+    for (let rounds = 0; ; rounds++) {
+      const tools = readDirs().length && rounds < 25 ? files.definitions : undefined;
+      const stream = client.beta.messages.stream({
+        model: settings.model,
+        max_tokens: 32000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default', // on a safety-classifier decline, retry on Anthropic's recommended model
+        cache_control: { type: 'ephemeral' },
+        system: SYSTEM,
+        output_config: { effort: settings.effort },
+        ...(tools ? { tools } : {}),
+        messages,
+      });
+      if (last !== '\n') { onText('\n'); last = '\n'; } // the reply's parts around a file read stay apart
+      stream.on('text', (t) => { if (t) { onText(t); last = t.at(-1); } });
+      msg = await stream.finalMessage();
+      if (msg.content.length) messages.push({ role: 'assistant', content: echoable(msg.content) });
+      if (msg.stop_reason !== 'tool_use') break;
+      const results = msg.content.filter((b) => b.type === 'tool_use').map((b) => {
+        onTool(b.name, b.input);
+        const r = files.run(b.name, b.input);
+        return { type: 'tool_result', tool_use_id: b.id, content: r.content, is_error: r.is_error };
+      });
+      messages.push({ role: 'user', content: results });
+    }
     // (An empty refusal leaves the user turn unanswered; the next one merges with it.)
     if (msg.stop_reason === 'refusal') {
       log(`declined (${msg.stop_details?.category ?? 'no category'})`);
@@ -778,7 +955,7 @@ async function apiTurn(userContent, onText) {
     } else {
       log(`error: ${err.message}`);
     }
-    messages.pop(); // nothing was answered; keep the history valid for the next turn
+    messages.length = mark; // nothing was answered; keep the history valid for the next turn
     return false;
   }
 }
@@ -786,8 +963,8 @@ async function apiTurn(userContent, onText) {
 // ───────────── via Claude Code ─────────────
 // One long-lived `claude -p` process holds the conversation: each turn is a user
 // message on its stdin (stream-json), its reply streams back as text deltas, and a
-// `result` event ends the turn. No tools, no settings, hooks, MCP servers or skills:
-// it only teaches. It runs in DIR/work (no CLAUDE.md there), and each session is a
+// `result` event ends the turn. No settings, hooks, MCP servers or skills, and no tools
+// but reading the folders allowed (--read, a course's material): it only teaches. It runs in DIR/work (no CLAUDE.md there), and each session is a
 // Claude Code session with the same id: `claude --resume ID` from DIR/work opens it.
 
 const WORK = path.join(DATA, 'work');
@@ -810,7 +987,9 @@ function stopClaude() {
 function claudeProcess() {
   if (cc) return cc;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
-    '--include-partial-messages', '--verbose', '--tools', '', '--setting-sources', '',
+    '--include-partial-messages', '--verbose', '--setting-sources', '',
+    // Read-only file tools, and only for the folders allowed (Claude Code refuses the rest).
+    ...(readDirs().length ? ['--tools', 'Read,Grep,Glob', ...readDirs().flatMap((d) => ['--add-dir', d])] : ['--tools', '']),
     '--strict-mcp-config', '--disable-slash-commands',
     '--model', settings.model, '--effort', settings.effort, '--system-prompt-file', path.join(WORK, 'system.md'),
     ...(session.started_claude ? ['--resume', session.id]
@@ -847,12 +1026,17 @@ function claudeProcess() {
   return me;
 }
 
-async function claudeTurn(userContent, onText) {
+async function claudeTurn(userContent, onText, onTool = () => {}) {
   const content = typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
   const p = claudeProcess();
+  let last = '\n'; // the last character streamed: a reply in several messages (around file reads) is kept apart by lines
   const done = new Promise((resolve) => {
     p.onEvent = (ev) => {
-      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') onText(ev.event.delta.text);
+      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
+        const t = ev.event.delta.text;
+        if (t) { onText(t); last = t.at(-1); }
+      } else if (ev.type === 'stream_event' && ev.event?.type === 'message_start' && last !== '\n') { onText('\n'); last = '\n'; }
+      else if (ev.type === 'assistant') for (const b of ev.message?.content ?? []) { if (b.type === 'tool_use') onTool(b.name, b.input); }
       else if (ev.type === 'result') resolve(ev);
       else if (ev.type === 'closed') resolve(null);
     };
@@ -883,19 +1067,30 @@ if (FROM) {
   fromId = found.id;
   if (ref) log('--from-session given: starting a new session from it (not resuming)');
 }
-newSession(fromId);
+const COURSE = opt('--course', null);
+if (COURSE && !loadCourse(COURSE)) {
+  const err = createCourse({ name: COURSE, title: opt('--title', ''), material: optAll('--material') });
+  if (err) { console.error(`--course ${COURSE}: ${err}`); process.exit(2); }
+}
+for (const d of settings.read) if (!existsSync(d)) log(`--read ${d}: not found; left out`);
+settings.read = settings.read.filter((d) => existsSync(d));
+newSession(fromId, COURSE);
 if (ref && !fromId) {
   const s = loadSession(ref);
-  if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; } log(`resumed "${s.title}"`); setTimeout(restoreBoard, 500); }
+  if (s) { session = s; if (s.via !== VIA) { s.started_claude = false; s.messages = []; s.via = VIA; s.course_told = false; } log(`resumed "${s.title}"`); setTimeout(restoreBoard, 500); }
   else log(`no session ${ref}; starting a new one`);
 }
 log(`${settings.model} (effort ${settings.effort}) via ${VIA === 'api' ? 'the API' : 'Claude Code'}, server ${SERVER}; sessions in ${SESSIONS}`);
+if (session.course) log(`course: ${loadCourse(session.course)?.title} (${path.join(COURSES, session.course)})`);
+if (readDirs().length) log(`may read: ${readDirs().join(', ')}`);
 if (VIA === 'claude') claudeProcess(); // start now: the first reply comes sooner
 
 let rl = null;
 const HELP = `/new  start a new session        /sessions  list saved sessions      /resume N|ID|last
 /notes  write study notes (summary.md)   /files  where this session's files are
-/model NAME   /effort low|medium|high|xhigh|max      anything else is a question`;
+/model NAME   /effort low|medium|high|xhigh|max
+/courses  list courses   /course NAME|none  a new session in that course (or none)
+anything else is a question`;
 if (INTERACTIVE) {
   rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: '\nask> ' });
   rl.prompt();
@@ -909,6 +1104,8 @@ if (INTERACTIVE) {
     else if (cmd === '/sessions') listSessions().forEach((s, i) => console.log(`${String(i + 1).padStart(3)}  ${s.started.slice(0, 16).replace('T', ' ')}  ${s.id.slice(0, 8)}  ${s.title}  (${s.turns} turns, ${s.notes} notes)`));
     else if (cmd === '/resume' && arg) panel({ cmd: 'resume', id: /^\d+$/.test(arg) ? listSessions()[Number(arg) - 1]?.id ?? arg : arg });
     else if (cmd === '/notes') panel({ cmd: 'summary' });
+    else if (cmd === '/courses') listCourses().forEach((c) => console.log(`  ${c.name.padEnd(20)} ${c.title}  (${c.sessions} sessions${c.outline ? '' : ', no outline yet'})  ${c.material.join(', ')}`));
+    else if (cmd === '/course' && arg) panel({ cmd: 'new', course: arg === 'none' ? null : arg });
     else if (cmd === '/files') console.log(session.title ? session.dir : '(nothing saved yet: ask something first)');
     else if (cmd === '/model' && arg) panel({ cmd: 'set', model: MODELS.find((m) => m.includes(arg)) ?? arg });
     else if (cmd === '/effort' && arg) panel({ cmd: 'set', effort: arg });

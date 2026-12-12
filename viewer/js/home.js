@@ -88,7 +88,7 @@ function receive(m) {
     fresh = true;
     state = m;
     renderTutor();
-    if (was !== m.session.id || m.busy === false) { send({ cmd: 'sessions' }); send({ cmd: 'review' }); send({ cmd: 'library' }); }
+    if (was !== m.session.id || m.busy === false) { send({ cmd: 'sessions' }); send({ cmd: 'review' }); send({ cmd: 'library' }); send({ cmd: 'courses' }); }
   } else if (m.kind === 'note') {
     if (state) state.notes.push(m.note);
     review.unshift({ ...m.note, session: state?.session.id, title: state?.session.title });
@@ -97,6 +97,8 @@ function receive(m) {
   } else if (m.kind === 'sessions') { sessions = m.list; renderSessions(); }
   else if (m.kind === 'review') { review = m.notes; renderReview(); }
   else if (m.kind === 'library') renderLibrary(m.items);
+  else if (m.kind === 'courses') renderCourses(m.list, m.current);
+  else if (m.kind === 'course') send({ cmd: 'courses' });
   else if (m.kind === 'kept') send({ cmd: 'library' });
   else if (m.kind === 'doc') { openDoc(m); if (m.what === 'summary') resetSummary(); }
   else if (m.kind === 'error') { resetSummary(); alert(m.text); }
@@ -205,6 +207,29 @@ function renderSessions() {
   }));
 }
 
+// ── courses ──
+function renderCourses(list, current) {
+  $('#course-count').textContent = list.length || '';
+  if (!list.length) { $('#courses').replaceChildren(el('p', { className: 'empty', textContent: 'No courses yet.' })); return; }
+  $('#courses').replaceChildren(...list.map((c) => {
+    const go = el('button', { className: 'btn small primary', textContent: c.name === current ? 'Open the board' : 'Continue', title: 'A new session in this course, picking up from its progress' });
+    go.onclick = () => {
+      if (c.name !== current) send({ cmd: 'new', course: c.name });
+      setTimeout(() => { location.href = './'; }, c.name === current ? 0 : 300);
+    };
+    const outline = el('button', { className: 'btn small', textContent: 'Outline', disabled: !c.outline });
+    outline.onclick = () => send({ cmd: 'get', what: 'outline', id: c.name });
+    const progress = el('button', { className: 'btn small', textContent: 'Progress', disabled: !c.progress?.trim() });
+    progress.onclick = () => send({ cmd: 'get', what: 'progress', id: c.name });
+    const prog = el('div', { className: 'prog' });
+    if (c.progress?.trim()) prog.innerHTML = markdown(c.progress); else prog.textContent = c.outline ? 'No progress noted yet.' : 'Not started: the teacher writes the outline on the first question.';
+    return el('div', { className: `course${c.name === current ? ' current' : ''}` },
+      el('b', { textContent: c.title }),
+      el('small', { textContent: `${plural(c.sessions, 'session')}${c.updated ? ` · ${when(c.updated)}` : ''} · ${c.material.join(', ')}` }),
+      prog, el('div', { className: 'row' }, go, outline, progress));
+  }));
+}
+
 // ── the drawing library ──
 function renderLibrary(items) {
   $('#library-count').textContent = items.length || '';
@@ -229,7 +254,7 @@ function renderLibrary(items) {
 // ── documents ──
 let doc = { text: '', file: 'notes.md', source: false };
 function openDoc(m) {
-  const names = { transcript: 'Transcript', notes: 'Notes', summary: 'Study notes' };
+  const names = { transcript: 'Transcript', notes: 'Notes', summary: 'Study notes', outline: 'Outline', progress: 'Progress' };
   doc = { text: m.text || '', file: `${(m.title || 'session').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}-${m.what}.md`, source: false, empty: `No ${names[m.what].toLowerCase()} yet.` };
   $('#doc-title').textContent = `${names[m.what]}: ${m.title || 'this session'}`;
   $('#doc-path').textContent = m.path ?? '';

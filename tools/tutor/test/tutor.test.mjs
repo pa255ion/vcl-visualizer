@@ -23,14 +23,21 @@ function mockApi(replies) {
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       requests.push({ headers: req.headers, body: JSON.parse(body) });
-      const text = replies[requests.length - 1] ?? 'OK.';
+      // A reply is text, or {text, tool: {name, input}}: text, then a tool call (stop_reason tool_use).
+      const reply = replies[requests.length - 1] ?? 'OK.';
+      const text = typeof reply === 'string' ? reply : reply.text ?? '';
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       ev('message_start', { message: { id: `msg_${requests.length}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
       ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
       for (let i = 0; i < text.length; i += 7) ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: text.slice(i, i + 7) } });
       ev('content_block_stop', { index: 0 });
-      ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 42 } });
+      if (reply.tool) {
+        ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: `toolu_${requests.length}`, name: reply.tool.name, input: {} } });
+        ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(reply.tool.input) } });
+        ev('content_block_stop', { index: 1 });
+      }
+      ev('message_delta', { delta: { stop_reason: reply.tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 42 } });
       ev('message_stop', {});
       res.end();
     });
@@ -403,4 +410,120 @@ test('answers: each question counts once; one reply\'s questions answered togeth
   const [dir] = readdirSync(path.join(data, 'sessions'));
   const tr = readFileSync(path.join(data, 'sessions', dir, 'transcript.md'), 'utf8');
   assert.match(tr, /Your answers/);
+});
+
+test('courses: brief, outline and progress fences, read-only tools on the material', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const book = path.join(data, 'book'), proj = path.join(data, 'proj');
+  mkdirSync(book);
+  mkdirSync(proj);
+  writeFileSync(path.join(book, 'ch1.md'), '# Ohm\n');
+  const logFile = path.join(data, 'fake-claude.jsonl');
+  const replies = [
+    { parts: ['Let me look at the book.', { tool: { name: 'Glob', input: { pattern: '**/*', path: book } } },
+      { tool: { name: 'Read', input: { file_path: path.join(book, 'ch1.md') } } },
+      'We start with Ohm\'s law.\n```outline\n# Circuits\n\n1. Ohm\'s law (ch1.md)\n   - resistance\n```\n```progress\n**Where we are:** unit 1\n```\nReady?\n'] },
+    'Next part.\n```progress\n**Where we are:** unit 1, resistance\n**Done:** Ohm\n```\n',
+    'A new sitting.\n',
+  ];
+  const env = { ...process.env, FAKE_CLAUDE_REPLIES: JSON.stringify(replies), FAKE_CLAUDE_LOG: logFile };
+  delete env.ANTHROPIC_API_KEY;
+  let stderr = '';
+  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data,
+    '--claude-bin', path.join(here, 'fake-claude.mjs'), '--course', 'circuits', '--title', 'Circuits', '--material', book, '--read', proj],
+  { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  tutor.stderr.on('data', (d) => (stderr += d));
+  t.after(() => tutor.kill());
+  const seen = [];
+  const viewer = new WebSocket(base.replace('http', 'ws') + '/ws');
+  viewer.onmessage = (e) => { for (const l of String(e.data).split('\n')) if (l) seen.push(JSON.parse(l)); };
+  t.after(() => viewer.close());
+  await sleep(600);
+  const log = () => { try { return readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+  const sent = () => log().filter((e) => e.message).map((e) => e.message.message.content.map((b) => b.text).join('\n'));
+  const cdir = path.join(data, 'courses', 'circuits');
+
+  assert.deepEqual(JSON.parse(readFileSync(path.join(cdir, 'course.json'), 'utf8')).material, [book]);
+  await fetch(base + '/ask', { method: 'POST', body: 'Teach me circuits' });
+  assert.ok(await until(() => existsSync(path.join(cdir, 'outline.md'))), `outline written\n${stderr}`);
+  const argv = log().find((e) => e.argv).argv;
+  assert.equal(argv[argv.indexOf('--tools') + 1], 'Read,Grep,Glob');
+  const added = argv.flatMap((a, i) => (a === '--add-dir' ? [argv[i + 1]] : []));
+  assert.deepEqual(added.sort(), [book, proj].sort());
+  assert.match(sent()[0], /\[files\] You can read: /);
+  assert.match(sent()[0], /\[course\] "Circuits"[\s\S]*Outline: none yet/);
+  // The outline keeps its blank lines and indentation; neither fence was spoken or drawn.
+  assert.equal(readFileSync(path.join(cdir, 'outline.md'), 'utf8'), "# Circuits\n\n1. Ohm's law (ch1.md)\n   - resistance\n");
+  assert.ok(await until(() => existsSync(path.join(cdir, 'progress.md'))));
+  const said = seen.filter((m) => m.op === 'say').map((m) => m.text).join(' ');
+  assert.match(said, /Let me look at the book\. *We start/);
+  assert.doesNotMatch(said, /Where we are|resistance/);
+  assert.ok(seen.some((m) => m.op === 'tutor' && m.kind === 'reading' && /read .*ch1\.md/.test(m.text)), 'the panel hears what it read');
+  const [dir] = readdirSync(path.join(data, 'sessions'));
+  assert.ok(await until(() => /Tutor looked at\n\n- listed \*\*\/\*[\s\S]*- read /.test(readFileSync(path.join(data, 'sessions', dir, 'transcript.md'), 'utf8'))), 'the transcript lists the reads');
+
+  await fetch(base + '/ask', { method: 'POST', body: 'Go on' });
+  assert.ok(await until(() => /Done:\*\* Ohm/.test(readFileSync(path.join(cdir, 'progress.md'), 'utf8'))), `progress replaced\n${stderr}`);
+  assert.doesNotMatch(sent()[1], /\[course\]/, 'the brief goes once per conversation');
+
+  // A new session stays in the course, and its brief carries the outline and progress.
+  const courses = [];
+  viewer.onmessage = (e) => { for (const l of String(e.data).split('\n')) if (l) { const m = JSON.parse(l); if (m.kind === 'courses') courses.push(m); } };
+  await fetch(base + '/tutor', { method: 'POST', body: JSON.stringify({ from: 'viewer', cmd: 'courses' }) });
+  assert.ok(await until(() => courses.length));
+  assert.equal(courses[0].list[0].name, 'circuits');
+  assert.equal(courses[0].list[0].outline, true);
+  await fetch(base + '/tutor', { method: 'POST', body: JSON.stringify({ from: 'viewer', cmd: 'new' }) });
+  await sleep(300);
+  await fetch(base + '/ask', { method: 'POST', body: 'Where were we?' });
+  assert.ok(await until(() => sent().length === 3), `turn 3\n${stderr}`);
+  assert.match(sent()[2], /\[course\] "Circuits"[\s\S]*Outline:\n# Circuits[\s\S]*Progress so far:\n\*\*Where we are:\*\* unit 1, resistance/);
+});
+
+test('via the API: the teacher reads an allowed file with its tools', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const proj = path.join(data, 'proj');
+  mkdirSync(proj);
+  writeFileSync(path.join(proj, 'main.c'), 'int main() { return 42; }\n');
+  const api = await mockApi([
+    { text: 'Let me open it.', tool: { name: 'read_file', input: { path: path.join(proj, 'main.c') } } },
+    { text: '', tool: { name: 'read_file', input: { path: '/etc/passwd' } } },
+    'It returns 42.\n',
+  ]);
+  t.after(() => api.server.close());
+  const seen = [];
+  const viewer = new WebSocket(base.replace('http', 'ws') + '/ws');
+  viewer.onmessage = (e) => { for (const l of String(e.data).split('\n')) if (l) seen.push(JSON.parse(l)); };
+  t.after(() => viewer.close());
+  let stderr = '';
+  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data, '--via', 'api', '--read', proj], {
+    env: { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.port}`, ANTHROPIC_API_KEY: 'test-key' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  tutor.stderr.on('data', (d) => (stderr += d));
+  t.after(() => tutor.kill());
+  await sleep(600);
+  await fetch(base + '/ask', { method: 'POST', body: 'What does my main.c return?' });
+  assert.ok(await until(() => api.requests.length === 3), `three round trips\n${stderr}`);
+  const [r1, r2, r3] = api.requests.map((r) => r.body);
+  assert.deepEqual(r1.tools.map((x) => x.name), ['read_file', 'list_files', 'search']);
+  const result = (r) => r.messages.at(-1).content[0];
+  assert.match(result(r2).content, /1\tint main\(\) \{ return 42; \}/);
+  assert.equal(result(r3).is_error, true);
+  assert.match(result(r3).content, /outside the folders you may read/);
+  assert.ok(await until(() => seen.filter((m) => m.op === 'say').map((m) => m.text).join(' ').includes('It returns 42.')), `spoken\n${stderr}`);
+  assert.match(seen.filter((m) => m.op === 'say').map((m) => m.text).join(' '), /Let me open it\. *It returns 42\./);
 });

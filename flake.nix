@@ -54,6 +54,7 @@
             pkgs.octave
             pkgs.gnuplot
             pkgs.librsvg    # rsvg-convert: Octave figures to PNG
+            pkgs.poppler-utils # pdftotext: the tutor reads PDF course material (API backend)
           ] ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.bubblewrap;
           VCL_PYTHON = "${figPython pkgs}/bin/python3";
           VCL_OCTAVE = "${pkgs.octave}/bin/octave-cli";

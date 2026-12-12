@@ -98,6 +98,15 @@
   #doc-body pre.code code { background: none; padding: 0; white-space: pre; }
   #doc-body .math svg { vertical-align: middle; } #doc-body .math.display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  .courses { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  .course { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); min-width: 0; }
+  .course.current { border-color: var(--accent); }
+  .course b { font-size: 14px; overflow-wrap: anywhere; }
+  .course small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .course .prog { font-size: 12.5px; line-height: 1.45; max-height: 120px; overflow: auto; }
+  .course .prog p, .course .prog ul { margin: 0 0 4px; }
+  .course .prog ul { padding-left: 16px; }
+  .course .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
   .drawings { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
   .drawing { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); min-width: 0; }
   .drawing .pic { height: 110px; border-radius: 8px; background: #0b1018; display: flex; align-items: center; justify-content: center; overflow: hidden; }
@@ -206,6 +215,13 @@
     <section class="card span-4">
       <h2>Sessions <span class="count" id="session-count"></span></h2>
       <ul class="list scroll" id="sessions"><li class="empty">Saved conversations with the tutor appear here.</li></ul>
+    </section>
+
+    <!-- Courses -->
+    <section class="card span-12">
+      <h2>Courses <span class="count" id="course-count"></span></h2>
+      <p class="muted" style="margin:-4px 0 10px;font-size:13px">A course follows a book or syllabus on this computer: the teacher writes an outline from it, reads the pages it teaches from, and keeps your progress between sessions. Make one from the Tutor panel on the board (Courses…) or in VCL Desktop.</p>
+      <div class="courses" id="courses"><p class="empty">No courses yet.</p></div>
     </section>
 
     <!-- The drawing library -->

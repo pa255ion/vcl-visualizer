@@ -87,6 +87,28 @@
         </details>
       </section>
       <section>
+        <h3>Course <small class="muted">a book or syllabus to follow</small></h3>
+        <div class="t-session">
+          <div><strong id="t-course-title"></strong><small id="t-course-meta" class="muted"></small></div>
+          <span class="t-buttons"><button id="t-courses" title="Start a session in a course, or make a new one">Courses…</button></span>
+        </div>
+        <div id="t-course-progress" class="t-progress" hidden></div>
+        <div id="t-course-docs" class="t-row" hidden>
+          <button id="t-open-outline" class="ghost">Outline</button>
+          <button id="t-open-progress" class="ghost">Progress</button>
+        </div>
+        <div id="t-course-list" hidden>
+          <ul id="t-course-items" class="t-list"></ul>
+          <form id="t-course-new" class="t-form">
+            <b>New course</b>
+            <input name="title" placeholder="title (e.g. Mathematics for Machine Learning)" autocomplete="off" required>
+            <input name="material" placeholder="material: a folder or file on the tutor's computer" autocomplete="off" spellcheck="false" required>
+            <div class="t-row"><button class="primary">Make it and start</button>
+              <small class="muted">The teacher writes the outline from the material in the first session.</small></div>
+          </form>
+        </div>
+      </section>
+      <section>
         <h3>Notes <small class="muted">kept by the teacher while teaching</small></h3>
         <ul id="t-notes" class="t-notes"></ul>
         <p id="t-notes-empty" class="muted">Things to revisit, misconceptions and next steps appear here as they come up.</p>
@@ -113,6 +135,12 @@
         <div class="field"><span id="t-via" class="muted"></span></div>
         <div class="field"><span>Model</span><select id="t-model"></select></div>
         <div class="field"><span title="Higher thinks longer before answering">Effort</span><select id="t-effort"></select></div>
+        <h4 class="t-sub">Files it can read <small class="muted">read-only</small></h4>
+        <ul id="t-read" class="t-read"></ul>
+        <form id="t-read-add" class="t-keep">
+          <input name="dir" placeholder="add a folder (e.g. ~/projects/thing)" autocomplete="off" spellcheck="false">
+          <button title="Let the teacher read this folder (it can't change anything)">Add</button>
+        </form>
       </section>
     </div>
   </div>

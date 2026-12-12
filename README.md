@@ -181,6 +181,24 @@ node tools/tutor/tutor.mjs             # --effort low for snappier replies; --mo
   asks several questions, their answers wait until the last is in, then go to
   the teacher together as one turn (the Tutor panel says how many are left).
   Asking something sends whatever is waiting along with your question.
+* **Your files:** `--read DIR` (repeatable), or *Can read* in VCL Desktop, or
+  *Files it can read* in the Tutor panel, lets the teacher read and search those
+  folders, so you can say "look at my parser" and it teaches from your code.
+  It's read-only: Claude Code gets only its Read, Grep and Glob tools, limited
+  to those folders (the API backend has its own read-only tools with the same
+  limit). It can't see anything else, change files or run commands. Each file
+  it opens shows in the Tutor panel ("Reading…") and in the transcript.
+* **Courses:** a course follows a book or syllabus on your computer.
+  `tools/live.sh --course mml --title "Mathematics for Machine Learning" --material ~/books/mml.pdf`
+  makes one (or use *Courses…* in the Tutor panel, or *Course → New…* in VCL
+  Desktop). In the first session the teacher looks through the material and
+  writes an outline. Every session then follows it: the teacher reads the pages
+  it's teaching from, uses the book's notation and exercises, and keeps your
+  progress (where you are, what's done, what's shaky, what's next). Sessions
+  are short sittings: a new session in the same course picks up from the
+  progress. Files: `~/.local/share/vcl/tutor/courses/NAME/` (`course.json`,
+  `outline.md`, `progress.md`; edit them if you like). Home lists each
+  course with its progress.
 * **Tutor panel:** the viewer's **Tutor** button (its dot: grey no tutor,
   amber connected, green active, pulsing while thinking) shows the session, the notes
   the teacher keeps while teaching, and buttons for study notes, the transcript,
