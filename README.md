@@ -176,6 +176,11 @@ node tools/tutor/tutor.mjs             # --effort low for snappier replies; --mo
 * **Reasoning:** while a question is open in a live session, a box under the
   card takes the learner's reasoning (optional); it goes with the answer, so
   the teacher responds to the thinking, not just the pick.
+* **Answers:** each question the teacher asks counts once. Answering it again
+  (after rewinding, it shows again) is practice and isn't sent. When one reply
+  asks several questions, their answers wait until the last is in, then go to
+  the teacher together as one turn (the Tutor panel says how many are left).
+  Asking something sends whatever is waiting along with your question.
 * **Tutor panel:** the viewer's **Tutor** button (its dot: grey no tutor,
   amber connected, green active, pulsing while thinking) shows the session, the notes
   the teacher keeps while teaching, and buttons for study notes, the transcript,

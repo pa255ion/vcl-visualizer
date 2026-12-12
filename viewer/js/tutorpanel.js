@@ -156,7 +156,7 @@ export class TutorPanel {
       thinking: `Thinking · ${who}`,
     }[live];
     this.renderOrigin();
-    $('#t-via').textContent = `${s.via === 'api' ? 'Claude API' : 'Claude Code'} · ${MODEL_NAMES[s.model] ?? s.model}${s.busy ? ' · thinking…' : ''}`;
+    $('#t-via').textContent = `${s.via === 'api' ? 'Claude API' : 'Claude Code'} · ${MODEL_NAMES[s.model] ?? s.model}${s.busy ? ' · thinking…' : ''}${s.waiting ? ` · sends your answers after ${s.waiting} more` : ''}`;
     $('#t-title').textContent = s.session.title || 'New session';
     $('#t-meta').textContent = s.session.title
       ? `${new Date(s.session.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · ${plural(s.session.turns, 'turn')}`

@@ -345,3 +345,62 @@ test('--from-session: a copy of a Claude Code session, with the teaching prompt'
   assert.ok(first.some((x) => /^\[tutor\] This conversation continues an earlier Claude Code session/.test(x)));
   assert.equal(first.at(-1), 'Where were we?');
 });
+
+test('answers: each question counts once; one reply\'s questions answered together', { skip: !existsSync(vcl) && 'run `zig build` first' }, async (t) => {
+  const port = 18000 + Math.floor(Math.random() * 1000);
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(vcl, ['serve', '--port', String(port)], { cwd: root, stdio: 'ignore' });
+  t.after(() => server.kill());
+  assert.ok(await until(async () => (await fetch(base + '/scene').catch(() => null))?.ok), 'server up');
+
+  const data = mkdtempSync(path.join(os.tmpdir(), 'tutor-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const logFile = path.join(data, 'fake-claude.jsonl');
+  const replies = [
+    'Two questions.\n```vcl\nq1: quiz "One?" "a" "b" answer=1\nq2: quiz "Two?" "a" "b" answer=2\n```\n',
+    'Both seen.\n',
+    'A third.\n```vcl\nq3: quiz "Three?" "a" "b" answer=1\nq4: quiz "Four?" "a" "b" answer=1\n```\n',
+    'Answered your question.\n',
+  ];
+  const env = { ...process.env, FAKE_CLAUDE_REPLIES: JSON.stringify(replies), FAKE_CLAUDE_LOG: logFile };
+  delete env.ANTHROPIC_API_KEY;
+  let stderr = '';
+  const tutor = spawn(process.execPath, [path.join(here, '../tutor.mjs'), '--server', base, '--no-repl', '--data', data,
+    '--claude-bin', path.join(here, 'fake-claude.mjs')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  tutor.stderr.on('data', (d) => (stderr += d));
+  t.after(() => tutor.kill());
+  await sleep(600);
+  const sent = () => { try { return readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.message).map((e) => e.message.message.content.map((b) => b.text).join('\n')); } catch { return []; } };
+  const right = { 'One?': 1, 'Two?': 2, 'Three?': 1, 'Four?': 1 };
+  const answer = (q, given) => fetch(base + '/answer', { method: 'POST', body: JSON.stringify({ kind: 'quiz', q, given: [given], options: ['a', 'b'], answer: [right[q]], correct: given === right[q] }) });
+
+  await fetch(base + '/ask', { method: 'POST', body: 'Quiz me' });
+  assert.ok(await until(() => stderr.includes('turn') || sent().length === 1), `turn 1\n${stderr}`);
+  await sleep(400);
+  await answer('One?', 1);
+  await answer('One?', 2); // rewound and answered again: not news
+  await sleep(500);
+  assert.equal(sent().length, 1, 'the first answer waits for the second');
+  await answer('Two?', 1);
+  assert.ok(await until(() => sent().length === 2), `both answers as one turn\n${stderr}`);
+  assert.match(sent()[1], /"One\?", the learner chose "a" \(right\)[\s\S]*"Two\?", the learner chose "a" \(wrong/);
+  assert.match(sent()[1], /React to these 2 answers together/);
+  await sleep(400);
+  await answer('Two?', 2); // again: ignored
+  await sleep(500);
+  assert.equal(sent().length, 2, 'a second answer to the same question is not sent');
+
+  // A question left open doesn't hold the rest: asking something sends what's waiting with it.
+  await fetch(base + '/ask', { method: 'POST', body: 'More' });
+  assert.ok(await until(() => sent().length === 3), `turn 3\n${stderr}`);
+  await sleep(400);
+  await answer('Three?', 1);
+  await sleep(400);
+  assert.equal(sent().length, 3);
+  await fetch(base + '/ask', { method: 'POST', body: 'What about b?' });
+  assert.ok(await until(() => sent().length === 4), `turn 4\n${stderr}`);
+  assert.match(sent()[3], /"Three\?", the learner chose "a" \(right\)[\s\S]*Then they asked[\s\S]*What about b\?/);
+  const [dir] = readdirSync(path.join(data, 'sessions'));
+  const tr = readFileSync(path.join(data, 'sessions', dir, 'transcript.md'), 'utf8');
+  assert.match(tr, /Your answers/);
+});

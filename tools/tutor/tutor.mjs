@@ -339,6 +339,8 @@ function state() {
   return {
     kind: 'state', via: VIA, model: settings.model, effort: settings.effort, models: MODELS, efforts: EFFORTS,
     busy, data: DATA, origin: ORIGIN,
+    // Answers held back until the rest of their reply's questions are answered: how many are still open.
+    waiting: held.length ? stillOpen(new Set(held.map((h) => h.reply))) : 0,
     // Claude Code: is the `claude` process for this session up (it starts on the first question)?
     claude: VIA === 'claude' ? { running: !!cc, pid: cc?.proc.pid ?? null, work: WORK, resume: session.started_claude ? `cd ${shq(WORK)} && claude --resume ${session.id}` : null } : null,
     session: { id: session.id, title: session.title, started: session.started, turns: session.turns, dir: session.title ? session.dir : null, from: session.from ?? null },
@@ -394,7 +396,7 @@ function emit(chunk) {
     if (blockTag) { if (line.trim() === blockTag) blockTag = null; continue; }
     // Questions we ask: their answers come back to us (and only theirs).
     const asked = inFence && /^\s*(?:&\s*)?(?:\w+:\s*)?(quiz|pick|estimate|recall|match|order|fill)\s+"((?:[^"\\]|\\.)*)"/.exec(line);
-    if (asked) askedQuestions.add(asked[2].replace(/\\(.)/g, '$1'));
+    if (asked) questions.set(asked[2].replace(/\\(.)/g, '$1'), { reply: replyNo, answered: false, alone: false });
     const open = inFence && /\s<<([A-Za-z_]\w*)\s*$/.exec(line);
     if (open) blockTag = open[1];
     else if (line.trim().startsWith('```')) inFence = !inFence;
@@ -452,15 +454,54 @@ function replyFilter(out, onFence) {
 
 // Listener link: questions from any viewer (or from our own terminal via POST /ask),
 // the learner's answers to the questions we asked, and the Tutor panel's requests.
-const askedQuestions = new Set();
 link(WS, {
   onOpen: () => tell(state()),
   onMessage: (m) => {
-    if (m.op === 'ask') enqueue({ kind: 'ask', text: m.text });
-    if (m.op === 'answer' && askedQuestions.has(m.q)) enqueue({ kind: 'answer', text: describeAnswer(m) });
+    if (m.op === 'ask') learnerAsks(m.text);
+    if (m.op === 'answer') answered(m);
     if (m.op === 'tutor' && m.from === 'viewer') panel(m);
   },
 });
+
+// Answers. Each question we asked counts once: answering it again (after rewinding, the
+// question shows again) is the learner's own practice, not news for the teacher. The
+// questions one reply asks are answered together: their answers wait until the last of
+// them is in (and the reply has finished), then go as one turn. A question the learner
+// leaves open doesn't hold the others forever: asking something sends what's waiting.
+const questions = new Map(); // text → { reply, answered, alone }
+let replyNo = 0, replying = false;
+const held = []; // { reply, text }
+
+function answered(m) {
+  const q = questions.get(m.q);
+  if (!q) return; // not ours (a lesson's own question, or one from before a restart)
+  if (q.answered) { log(`"${m.q}" was answered already; not sent again`); return; }
+  q.answered = true;
+  held.push({ reply: q.alone ? -1 : q.reply, text: describeAnswer(m) });
+  flushAnswers();
+}
+
+/** Questions from these replies still waiting for an answer. */
+function stillOpen(replies) {
+  return [...questions.values()].filter((q) => !q.answered && !q.alone && replies.has(q.reply)).length;
+}
+
+function flushAnswers() {
+  if (!held.length) return;
+  const replies = new Set(held.map((h) => h.reply));
+  if ((replying && replies.has(replyNo)) || stillOpen(replies)) { tell(state()); return; }
+  const texts = held.splice(0).map((h) => h.text);
+  // Not taken up yet (the teacher is busy)? Then these join the answers already queued.
+  const queued = queue.find((i) => i.kind === 'answer');
+  if (queued) queued.answers.push(...texts); else enqueue({ kind: 'answer', answers: texts });
+  tell(state());
+}
+
+function learnerAsks(text) {
+  // They moved on: what they've answered goes with the question; what they haven't won't hold anything up.
+  for (const q of questions.values()) if (!q.answered) q.alone = true;
+  enqueue({ kind: 'ask', text, answers: held.splice(0).map((h) => h.text) });
+}
 
 /** An answer event as a sentence (for the transcript, and the model). */
 function describeAnswer(a) {
@@ -601,10 +642,12 @@ async function pump() {
     try {
       if (item.kind === 'control') { item.run(); continue; }
       if (item.kind === 'summary') { await summarize(); continue; }
-      const q = item.text;
-      if (INTERACTIVE) process.stdout.write(`\n\x1b[2m${item.kind === 'ask' ? 'learner' : 'answer'}:\x1b[0m ${q}\n`);
+      const q = item.text ?? '', answers = item.answers ?? [];
+      if (INTERACTIVE) for (const a of answers) process.stdout.write(`\n\x1b[2manswer:\x1b[0m ${a}\n`);
+      if (INTERACTIVE && item.kind === 'ask') process.stdout.write(`\n\x1b[2mlearner:\x1b[0m ${q}\n`);
       if (!session.title) session.title = item.kind === 'ask' ? (q.length > 70 ? `${q.slice(0, 67)}…` : q) : 'Untitled';
-      transcript(item.kind === 'ask' ? 'You' : 'Your answer', item.kind === 'ask' ? q : `_${q}_`);
+      if (answers.length) transcript(answers.length > 1 ? 'Your answers' : 'Your answer', answers.map((a) => `_${a}_`).join('\n\n'));
+      if (item.kind === 'ask') transcript('You', q);
       const content = [];
       const names = await boardNames();
       if (names) content.push({ type: 'text', text: `[board] ${names.length ? names.join(', ') : '(empty)'}` });
@@ -614,8 +657,19 @@ async function pump() {
       if (lib.length) content.push({ type: 'text', text: `[library] ${lib.map((i) => `${i.name} (${i.op}${i.about ? `: ${i.about}` : ''})`).join(', ')}` });
       if (session.from && session.turns === 0 && item.kind === 'ask')
         content.push({ type: 'text', text: '[tutor] This conversation continues an earlier Claude Code session. From here on you are the teacher at the board, as your instructions describe: no tools, speech and ```vcl fences. Draw on what we discussed before when it helps.' });
-      content.push({ type: 'text', text: item.kind === 'ask' ? q : `[answer] ${q} React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.${/Their reasoning/.test(q) ? ' Respond to their reasoning itself: say what in it is sound, and name the step where it goes wrong, if it does.' : ''}` });
+      if (answers.length) {
+        const all = answers.join('\n');
+        const howTo = answers.length > 1
+          ? `React to these ${answers.length} answers together, in a few sentences: confirm what's right, clear up what isn't (draw if it helps), then go on.`
+          : 'React in a sentence or two: confirm, or clear up the misunderstanding (draw if it helps), then go on.';
+        const reasoning = /Their reasoning/.test(all) ? ' Respond to their reasoning itself: say what in it is sound, and name the step where it goes wrong, if it does.' : '';
+        const then = item.kind === 'ask' ? ' Then they asked the question below: answer it.' : '';
+        content.push({ type: 'text', text: `[answer] ${all}\n${howTo}${reasoning}${then}` });
+      }
+      if (item.kind === 'ask') content.push({ type: 'text', text: q });
       const about = item.kind === 'ask' ? q : session.title;
+      replyNo++;
+      replying = true;
       const { text, errors } = await turn(content, { about });
       if (text.trim()) transcript('Tutor', text);
       if (errors.length) {
@@ -629,6 +683,7 @@ async function pump() {
     } catch (e) {
       log(`error: ${e.stack ?? e.message}`);
     }
+    if (replying) { replying = false; flushAnswers(); } // answers that waited for this reply to end
   }
   busy = false;
   tell(state());
